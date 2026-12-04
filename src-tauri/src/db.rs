@@ -1052,7 +1052,8 @@ impl Database {
         Ok(exists > 0)
     }
 
-    /// Snapshots original segments for 1-click Undo, then atomically applies transcript cleanup edits & deletes.
+    /// Snapshots original segments losslessly (never overwriting previously saved original text),
+    /// then atomically applies transcript cleanup edits & deletes.
     pub fn apply_transcript_cleanup(
         &self,
         meeting_id: &str,
@@ -1062,34 +1063,57 @@ impl Database {
             return Ok((0, 0));
         }
 
-        // Capture full current segments before modifying so Undo restores deleted turns too
-        let snapshot_rows: Vec<(String, String, String, i64, i64, String, f32, String)> = {
+        // Capture current segments and merge with any existing original snapshot so running cleanup
+        // multiple times NEVER overwrites the true original raw Whisper transcription.
+        let (snapshot_json, now) = {
             let conn = self.conn.lock().unwrap();
+            let existing_json: Option<String> = conn
+                .query_row(
+                    "SELECT segments_json FROM transcript_snapshots WHERE meeting_id = ?1",
+                    params![meeting_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+
+            let mut merged_rows: Vec<(String, String, String, i64, i64, String, f32, String)> =
+                existing_json
+                    .as_deref()
+                    .and_then(|j| serde_json::from_str(j).ok())
+                    .unwrap_or_default();
+
+            let known_ids: std::collections::HashSet<String> =
+                merged_rows.iter().map(|r| r.0.clone()).collect();
+
             let mut stmt = conn.prepare(
                 "SELECT id, speaker_id, source, start_ms, end_ms, text, confidence, created_at
                  FROM transcript_segments
                  WHERE meeting_id = ?1
                  ORDER BY start_ms ASC, created_at ASC",
             )?;
-            let rows = stmt
+            let current_rows = stmt
                 .query_map(params![meeting_id], |r| {
                     Ok((
-                        r.get(0)?,
-                        r.get(1)?,
-                        r.get(2)?,
-                        r.get(3)?,
-                        r.get(4)?,
-                        r.get(5)?,
-                        r.get(6)?,
-                        r.get(7)?,
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, i64>(3)?,
+                        r.get::<_, i64>(4)?,
+                        r.get::<_, String>(5)?,
+                        r.get::<_, f32>(6)?,
+                        r.get::<_, String>(7)?,
                     ))
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
-            rows
-        };
 
-        let snapshot_json = serde_json::to_string(&snapshot_rows)?;
-        let now = Utc::now().to_rfc3339();
+            for row in current_rows {
+                if !known_ids.contains(&row.0) {
+                    merged_rows.push(row);
+                }
+            }
+            merged_rows.sort_by(|a, b| a.3.cmp(&b.3).then_with(|| a.7.cmp(&b.7)));
+
+            (serde_json::to_string(&merged_rows)?, Utc::now().to_rfc3339())
+        };
 
         let mut edited = 0usize;
         let mut deleted = 0usize;
@@ -1134,24 +1158,139 @@ impl Database {
         Ok((edited, deleted))
     }
 
-    /// Restores the pre-cleanup transcript snapshot for a meeting and removes the snapshot.
-    pub fn undo_transcript_cleanup(&self, meeting_id: &str) -> Result<MeetingDetail> {
-        let snapshot_json: Option<String> = {
-            let conn = self.conn.lock().unwrap();
-            conn.query_row(
+    /// Returns the preserved pre-cleanup original transcript segments (hydrated with current speaker metadata)
+    /// so the user can view or compare against the original version at any time without losing data.
+    pub fn get_original_transcript_segments(
+        &self,
+        meeting_id: &str,
+    ) -> Result<Vec<TranscriptSegment>> {
+        let conn = self.conn.lock().unwrap();
+        let snapshot_json: Option<String> = conn
+            .query_row(
                 "SELECT segments_json FROM transcript_snapshots WHERE meeting_id = ?1",
                 params![meeting_id],
                 |r| r.get(0),
             )
-            .optional()?
-        };
+            .optional()?;
 
         let Some(json) = snapshot_json else {
-            return self.get_meeting_detail(meeting_id);
+            return Ok(Vec::new());
         };
 
         let rows: Vec<(String, String, String, i64, i64, String, f32, String)> =
             serde_json::from_str(&json)?;
+
+        let mut spk_stmt = conn.prepare(
+            "SELECT id, label, color, is_local_user FROM speakers WHERE meeting_id = ?1",
+        )?;
+        let spk_rows: Vec<(String, String, String, bool)> = spk_stmt
+            .query_map(params![meeting_id], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get::<_, i64>(3)? != 0,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        let mut out = Vec::with_capacity(rows.len());
+        for (id, speaker_id, source, start_ms, end_ms, text, confidence, created_at) in rows {
+            let spk = spk_rows
+                .iter()
+                .find(|s| s.0 == speaker_id)
+                .or_else(|| {
+                    let want_local = source == "mic";
+                    spk_rows.iter().find(|s| s.3 == want_local)
+                })
+                .or_else(|| spk_rows.first());
+
+            let (resolved_spk_id, label, color, is_local) = match spk {
+                Some((sid, lbl, col, loc)) => (sid.clone(), lbl.clone(), col.clone(), *loc),
+                None => (
+                    speaker_id,
+                    if source == "mic" {
+                        "Tú".to_string()
+                    } else {
+                        "Participante".to_string()
+                    },
+                    LOCAL_USER_COLOR.to_string(),
+                    source == "mic",
+                ),
+            };
+
+            out.push(TranscriptSegment {
+                id,
+                meeting_id: meeting_id.to_string(),
+                speaker_id: resolved_spk_id,
+                speaker_label: label,
+                speaker_color: color,
+                is_local_user: is_local,
+                source,
+                start_ms,
+                end_ms,
+                text,
+                confidence,
+                created_at,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Restores a single turn from the preserved pre-cleanup snapshot (either reverting an edit
+    /// or re-inserting a turn that was deleted during cleanup) without discarding other edits.
+    pub fn restore_original_segment(
+        &self,
+        meeting_id: &str,
+        segment_id: &str,
+    ) -> Result<MeetingDetail> {
+        let original = self
+            .get_original_transcript_segments(meeting_id)?
+            .into_iter()
+            .find(|s| s.id == segment_id);
+
+        let Some(orig) = original else {
+            return self.get_meeting_detail(meeting_id);
+        };
+
+        {
+            let mut conn = self.conn.lock().unwrap();
+            let tx = conn.transaction()?;
+            let updated = tx.execute(
+                "UPDATE transcript_segments SET text = ?1 WHERE id = ?2 AND meeting_id = ?3",
+                params![orig.text, orig.id, meeting_id],
+            )?;
+            if updated == 0 {
+                tx.execute(
+                    "INSERT INTO transcript_segments
+                     (id, meeting_id, speaker_id, source, start_ms, end_ms, text, confidence, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                    params![
+                        orig.id,
+                        meeting_id,
+                        orig.speaker_id,
+                        orig.source,
+                        orig.start_ms,
+                        orig.end_ms,
+                        orig.text,
+                        orig.confidence,
+                        orig.created_at
+                    ],
+                )?;
+            }
+            tx.commit()?;
+            Self::reindex_meeting_fts_locked(&conn, meeting_id)?;
+        }
+
+        self.get_meeting_detail(meeting_id)
+    }
+
+    /// Restores the entire pre-cleanup transcript snapshot for a meeting and clears the snapshot.
+    pub fn undo_transcript_cleanup(&self, meeting_id: &str) -> Result<MeetingDetail> {
+        let originals = self.get_original_transcript_segments(meeting_id)?;
+        if originals.is_empty() {
+            return self.get_meeting_detail(meeting_id);
+        }
 
         {
             let mut conn = self.conn.lock().unwrap();
@@ -1160,14 +1299,21 @@ impl Database {
                 "DELETE FROM transcript_segments WHERE meeting_id = ?1",
                 params![meeting_id],
             )?;
-            for (id, speaker_id, source, start_ms, end_ms, text, confidence, created_at) in rows {
+            for seg in originals {
                 tx.execute(
                     "INSERT INTO transcript_segments
                      (id, meeting_id, speaker_id, source, start_ms, end_ms, text, confidence, created_at)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                     params![
-                        id, meeting_id, speaker_id, source, start_ms, end_ms, text, confidence,
-                        created_at
+                        seg.id,
+                        meeting_id,
+                        seg.speaker_id,
+                        seg.source,
+                        seg.start_ms,
+                        seg.end_ms,
+                        seg.text,
+                        seg.confidence,
+                        seg.created_at
                     ],
                 )?;
             }
@@ -1978,6 +2124,70 @@ mod tests {
             .expect("bulk delete");
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].id, item.id);
+
+        // Lossless transcript cleanup snapshot: view original, restore single turn, never overwrite true original
+        let segs_before = db.get_meeting_detail(&detail.meeting.id).unwrap().segments;
+        assert_eq!(segs_before.len(), 2);
+        let s0_id = segs_before[0].id.clone();
+        let s0_orig = segs_before[0].text.clone();
+        let s1_id = segs_before[1].id.clone();
+
+        let (ed, del) = db
+            .apply_transcript_cleanup(
+                &detail.meeting.id,
+                &[
+                    crate::transcribe::cleanup::SegmentCleanupOp::Edit {
+                        id: s0_id.clone(),
+                        new_text: "Texto limpio v1".into(),
+                    },
+                    crate::transcribe::cleanup::SegmentCleanupOp::Delete {
+                        id: s1_id.clone(),
+                    },
+                ],
+            )
+            .expect("cleanup v1");
+        assert_eq!((ed, del), (1, 1));
+
+        // Second cleanup must NOT overwrite original snapshot text
+        db.apply_transcript_cleanup(
+            &detail.meeting.id,
+            &[crate::transcribe::cleanup::SegmentCleanupOp::Edit {
+                id: s0_id.clone(),
+                new_text: "Texto limpio v2".into(),
+            }],
+        )
+        .expect("cleanup v2");
+
+        let originals = db
+            .get_original_transcript_segments(&detail.meeting.id)
+            .expect("get originals");
+        assert_eq!(originals.len(), 2);
+        assert_eq!(originals[0].text, s0_orig);
+
+        // Restore just the deleted turn while keeping the edited turn
+        let after_restore_one = db
+            .restore_original_segment(&detail.meeting.id, &s1_id)
+            .expect("restore single segment");
+        assert_eq!(after_restore_one.segments.len(), 2);
+        assert_eq!(
+            after_restore_one
+                .segments
+                .iter()
+                .find(|s| s.id == s0_id)
+                .unwrap()
+                .text,
+            "Texto limpio v2"
+        );
+
+        // Full undo restores original s0 text too
+        let undone = db
+            .undo_transcript_cleanup(&detail.meeting.id)
+            .expect("undo all");
+        assert_eq!(undone.segments.len(), 2);
+        assert_eq!(
+            undone.segments.iter().find(|s| s.id == s0_id).unwrap().text,
+            s0_orig
+        );
 
         let _ = std::fs::remove_file(&tmp);
     }

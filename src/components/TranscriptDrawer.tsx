@@ -30,6 +30,7 @@ import {
 import { useI18n } from "../lib/i18n";
 
 type DrawerTab = "transcript" | "speakers" | "ask";
+type TranscriptVersion = "cleaned" | "compare" | "original";
 
 interface TranscriptDrawerProps {
   detail: MeetingDetail | null;
@@ -37,6 +38,7 @@ interface TranscriptDrawerProps {
   isImportingAudio: boolean;
   isCleaningTranscript: boolean;
   canUndoCleanup: boolean;
+  originalSegments: TranscriptSegment[];
   highlightedSegmentId: string | null;
   onClose: () => void;
   onRenameSpeaker: (
@@ -59,6 +61,7 @@ interface TranscriptDrawerProps {
   onImportAudio: () => void;
   onCleanupTranscript: () => Promise<void>;
   onUndoTranscriptCleanup: () => Promise<void>;
+  onRestoreOriginalSegment: (segmentId: string) => Promise<void>;
   onAskQuestion: (
     question: string,
     history: ChatMessage[]
@@ -71,6 +74,7 @@ export const TranscriptDrawer: React.FC<TranscriptDrawerProps> = ({
   isImportingAudio,
   isCleaningTranscript,
   canUndoCleanup,
+  originalSegments,
   highlightedSegmentId,
   onClose,
   onRenameSpeaker,
@@ -83,10 +87,13 @@ export const TranscriptDrawer: React.FC<TranscriptDrawerProps> = ({
   onImportAudio,
   onCleanupTranscript,
   onUndoTranscriptCleanup,
+  onRestoreOriginalSegment,
   onAskQuestion,
 }) => {
   const { t } = useI18n();
   const [activeTab, setActiveTab] = useState<DrawerTab>("transcript");
+  const [transcriptVersion, setTranscriptVersion] =
+    useState<TranscriptVersion>("cleaned");
   const [filterText, setFilterText] = useState("");
   const [filterSpeakerId, setFilterSpeakerId] = useState("all");
   const [openPopoverSegId, setOpenPopoverSegId] = useState<string | null>(null);
@@ -108,6 +115,7 @@ export const TranscriptDrawer: React.FC<TranscriptDrawerProps> = ({
       lastMeetingIdRef.current = detail.meeting.id;
       setFilterText("");
       setFilterSpeakerId("all");
+      setTranscriptVersion("cleaned");
       setOpenPopoverSegId(null);
       setEditingSegId(null);
       setChatHistory([]);
@@ -119,6 +127,12 @@ export const TranscriptDrawer: React.FC<TranscriptDrawerProps> = ({
     }
     setSpeakerDrafts(drafts);
   }, [detail]);
+
+  useEffect(() => {
+    if (!canUndoCleanup || originalSegments.length === 0) {
+      setTranscriptVersion("cleaned");
+    }
+  }, [canUndoCleanup, originalSegments.length]);
 
   // Smoothly scroll to a transcript segment when jumped to from an Action Item quote
   useEffect(() => {
@@ -154,6 +168,71 @@ export const TranscriptDrawer: React.FC<TranscriptDrawerProps> = ({
       );
     });
   }, [detail, filterText, filterSpeakerId]);
+
+  const hasOriginalVersion = canUndoCleanup && originalSegments.length > 0;
+
+  const currentMap = useMemo(() => {
+    const map = new Map<string, TranscriptSegment>();
+    for (const s of detail?.segments ?? []) map.set(s.id, s);
+    return map;
+  }, [detail]);
+
+  const filteredOriginalSegments = useMemo(() => {
+    const q = filterText.trim().toLowerCase();
+    return originalSegments.filter((seg) => {
+      if (filterSpeakerId !== "all" && seg.speakerId !== filterSpeakerId) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        seg.text.toLowerCase().includes(q) ||
+        seg.speakerLabel.toLowerCase().includes(q)
+      );
+    });
+  }, [originalSegments, filterText, filterSpeakerId]);
+
+  const compareRows = useMemo(() => {
+    if (!detail) return [];
+    const q = filterText.trim().toLowerCase();
+    const seen = new Set<string>();
+    const rows: Array<{
+      id: string;
+      seg: TranscriptSegment;
+      orig?: TranscriptSegment;
+      cur?: TranscriptSegment;
+      kind: "unchanged" | "edited" | "deleted";
+    }> = [];
+
+    for (const orig of originalSegments) {
+      seen.add(orig.id);
+      const cur = currentMap.get(orig.id);
+      const seg = cur ?? orig;
+      const kind = !cur
+        ? "deleted"
+        : cur.text.trim() !== orig.text.trim()
+        ? "edited"
+        : "unchanged";
+      rows.push({ id: orig.id, seg, orig, cur, kind });
+    }
+    for (const cur of detail.segments) {
+      if (!seen.has(cur.id)) {
+        rows.push({ id: cur.id, seg: cur, cur, kind: "unchanged" });
+      }
+    }
+    rows.sort((a, b) => a.seg.startMs - b.seg.startMs);
+
+    return rows.filter(({ seg, orig }) => {
+      if (filterSpeakerId !== "all" && seg.speakerId !== filterSpeakerId) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        seg.text.toLowerCase().includes(q) ||
+        (orig?.text.toLowerCase().includes(q) ?? false) ||
+        seg.speakerLabel.toLowerCase().includes(q)
+      );
+    });
+  }, [detail, originalSegments, currentMap, filterText, filterSpeakerId]);
 
   const totalTalkSecs = useMemo(() => {
     if (!detail) return 0;
@@ -306,15 +385,36 @@ export const TranscriptDrawer: React.FC<TranscriptDrawerProps> = ({
             </button>
           </div>
 
-          {canUndoCleanup && (
-            <div className="flex items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--accent-soft)] px-3.5 py-2 text-[0.78rem]">
-              <span className="font-medium text-[var(--accent)]">
-                {t.cleanupUndoBanner}
-              </span>
+          {hasOriginalVersion && (
+            <div className="flex items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--bg-canvas)] px-3.5 py-2 text-[0.75rem]">
+              <div className="inline-flex rounded-md bg-[var(--bg-subtle)] p-0.5">
+                {(
+                  [
+                    ["cleaned", t.transcriptVerClean],
+                    ["compare", t.transcriptVerCompare],
+                    ["original", t.transcriptVerOriginal],
+                  ] as [TranscriptVersion, string][]
+                ).map(([mode, label]) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => setTranscriptVersion(mode)}
+                    className={`cn-transition rounded px-2 py-0.5 font-medium cursor-pointer ${
+                      transcriptVersion === mode
+                        ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-[0_1px_2px_rgba(0,0,0,0.06)]"
+                        : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
               <button
                 type="button"
+                title={t.transcriptRestoreAllTitle}
                 onClick={() => void onUndoTranscriptCleanup()}
-                className="cn-transition inline-flex items-center gap-1 rounded-md bg-[var(--bg-surface)] px-2 py-0.5 font-medium text-[var(--text-primary)] border border-[var(--border)] hover:border-[var(--accent)] cursor-pointer"
+                className="cn-transition inline-flex shrink-0 items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--bg-surface)] px-2 py-0.5 font-medium text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--text-primary)] cursor-pointer"
               >
                 <RotateCcw className="h-3 w-3" />
                 <span>{t.cleanupUndoBtn}</span>
@@ -323,7 +423,137 @@ export const TranscriptDrawer: React.FC<TranscriptDrawerProps> = ({
           )}
 
           <div className="flex-1 overflow-y-auto px-4 py-3">
-            {filteredSegments.length === 0 ? (
+            {hasOriginalVersion && transcriptVersion === "original" ? (
+              <div className="space-y-4">
+                <p className="text-[0.75rem] text-[var(--text-muted)]">
+                  {t.transcriptOriginalReadonlyHint}
+                </p>
+                {filteredOriginalSegments.map((orig) => {
+                  const cur = currentMap.get(orig.id);
+                  const wasDeleted = !cur;
+                  const wasEdited = Boolean(
+                    cur && cur.text.trim() !== orig.text.trim()
+                  );
+                  return (
+                    <div key={orig.id} className="space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span
+                            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold text-white"
+                            style={{ backgroundColor: orig.speakerColor }}
+                          >
+                            {getInitials(orig.speakerLabel)}
+                          </span>
+                          <span className="truncate text-scale-sm font-semibold text-[var(--text-primary)]">
+                            {orig.speakerLabel}
+                          </span>
+                          <span className="text-scale-sm text-[var(--text-muted)] tabular-nums">
+                            {formatTimestampMs(orig.startMs)}
+                          </span>
+                        </div>
+                        {(wasDeleted || wasEdited) && (
+                          <button
+                            type="button"
+                            onClick={() => void onRestoreOriginalSegment(orig.id)}
+                            className="cn-transition inline-flex shrink-0 items-center gap-1 rounded border border-[var(--border)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[0.72rem] font-medium text-[var(--accent)] hover:border-[var(--accent)] cursor-pointer"
+                          >
+                            <RotateCcw className="h-2.5 w-2.5" />
+                            <span>
+                              {wasDeleted
+                                ? t.transcriptRestoreTurnBtn
+                                : t.transcriptUseOriginalBtn}
+                            </span>
+                          </button>
+                        )}
+                      </div>
+                      <div className="pl-8 space-y-1">
+                        {(wasDeleted || wasEdited) && (
+                          <span
+                            className={`inline-block rounded px-1.5 py-0.5 text-[0.7rem] font-medium ${
+                              wasDeleted
+                                ? "bg-[var(--recording-soft)] text-[var(--recording)]"
+                                : "bg-[var(--accent-soft)] text-[var(--accent)]"
+                            }`}
+                          >
+                            {wasDeleted
+                              ? t.transcriptRemovedTag
+                              : t.transcriptEditedTag}
+                          </span>
+                        )}
+                        <p className="text-scale-sm leading-relaxed text-[var(--text-primary)]">
+                          {orig.text}
+                        </p>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : hasOriginalVersion && transcriptVersion === "compare" ? (
+              <div className="space-y-4">
+                {compareRows.map(({ id, seg, orig, cur, kind }) => (
+                  <div key={id} className="space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span
+                          className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold text-white"
+                          style={{ backgroundColor: seg.speakerColor }}
+                        >
+                          {getInitials(seg.speakerLabel)}
+                        </span>
+                        <span className="truncate text-scale-sm font-semibold text-[var(--text-primary)]">
+                          {seg.speakerLabel}
+                        </span>
+                        <span className="text-scale-sm text-[var(--text-muted)] tabular-nums">
+                          {formatTimestampMs(seg.startMs)}
+                        </span>
+                      </div>
+                      {kind !== "unchanged" && (
+                        <button
+                          type="button"
+                          onClick={() => void onRestoreOriginalSegment(id)}
+                          className="cn-transition inline-flex shrink-0 items-center gap-1 rounded border border-[var(--border)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[0.72rem] font-medium text-[var(--accent)] hover:border-[var(--accent)] cursor-pointer"
+                        >
+                          <RotateCcw className="h-2.5 w-2.5" />
+                          <span>
+                            {kind === "deleted"
+                              ? t.transcriptRestoreTurnBtn
+                              : t.transcriptUseOriginalBtn}
+                          </span>
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="pl-8 space-y-1.5">
+                      {kind === "edited" && orig && cur && (
+                        <>
+                          <p className="rounded-md bg-[var(--recording-soft)]/70 px-2 py-1 text-scale-sm leading-relaxed text-[var(--text-secondary)] line-through">
+                            {orig.text}
+                          </p>
+                          <p className="rounded-md bg-[var(--accent-soft)] px-2 py-1 text-scale-sm leading-relaxed text-[var(--text-primary)]">
+                            {cur.text}
+                          </p>
+                        </>
+                      )}
+                      {kind === "deleted" && orig && (
+                        <div className="space-y-1">
+                          <span className="inline-block rounded bg-[var(--recording-soft)] px-1.5 py-0.5 text-[0.7rem] font-medium text-[var(--recording)]">
+                            {t.transcriptRemovedTag}
+                          </span>
+                          <p className="rounded-md bg-[var(--recording-soft)]/60 px-2 py-1 text-scale-sm leading-relaxed text-[var(--text-secondary)] line-through">
+                            {orig.text}
+                          </p>
+                        </div>
+                      )}
+                      {kind === "unchanged" && (
+                        <p className="text-scale-sm leading-relaxed text-[var(--text-primary)]">
+                          {seg.text}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : filteredSegments.length === 0 ? (
               <div className="py-12 text-center">
                 <p className="text-scale-sm font-medium text-[var(--text-primary)]">
                   {detail.segments.length === 0

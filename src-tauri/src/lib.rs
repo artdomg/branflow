@@ -31,8 +31,8 @@ use crate::models::{
     AudioDeviceInfo, BulkUpdateActionItemsPayload, CalendarEvent, CalendarStatus, ChatMessage,
     CleanupTranscriptResponse, CreateActionItemPayload, CreateTicketRequest,
     ExtractActionsResponse, Meeting, MeetingDetail, MeetingPromptPayload, MeetingSummary,
-    NoteTemplate, RecordingStatus, UpdateActionItemPayload, UpdateMeetingPayload,
-    UserVoiceProfileSummary, WhisperModelInfo,
+    NoteTemplate, RecordingStatus, TranscriptSegment, UpdateActionItemPayload,
+    UpdateMeetingPayload, UserVoiceProfileSummary, WhisperModelInfo,
 };
 use crate::recording::RecordingManager;
 use crate::transcribe::{
@@ -540,6 +540,29 @@ fn has_transcript_undo_snapshot(
     state
         .db
         .has_transcript_undo_snapshot(&meeting_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_original_transcript(
+    state: State<'_, AppState>,
+    meeting_id: String,
+) -> Result<Vec<TranscriptSegment>, String> {
+    state
+        .db
+        .get_original_transcript_segments(&meeting_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn restore_original_segment(
+    state: State<'_, AppState>,
+    meeting_id: String,
+    segment_id: String,
+) -> Result<MeetingDetail, String> {
+    state
+        .db
+        .restore_original_segment(&meeting_id, &segment_id)
         .map_err(|e| e.to_string())
 }
 
@@ -1176,6 +1199,8 @@ pub fn run() {
             cleanup_transcript,
             undo_transcript_cleanup,
             has_transcript_undo_snapshot,
+            get_original_transcript,
+            restore_original_segment,
             enhance_notes,
             ask_meeting,
             export_meeting_markdown,

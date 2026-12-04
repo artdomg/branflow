@@ -506,6 +506,8 @@ let mockProviderConfigs: ProviderConfig[] = [
   },
 ];
 
+let mockSnapshots: Record<string, TranscriptSegment[]> = {};
+
 let mockRecordingStatus: RecordingStatus = {
   isRecording: false,
   isPaused: false,
@@ -773,9 +775,27 @@ export const api = {
     }
     const detail = mockStore.find((d) => d.meeting.id === meetingId);
     if (!detail) throw new Error("Reunión no encontrada");
+    if (!mockSnapshots[meetingId]) {
+      mockSnapshots[meetingId] = structuredClone(detail.segments);
+    }
+    let editedCount = 0;
+    if (detail.segments[0] && detail.segments[0].text.includes("como queda")) {
+      detail.segments[0].text = detail.segments[0].text.replace(
+        "como queda la captura local sin bots.",
+        "cómo queda el plan de lanzamiento local."
+      );
+      editedCount += 1;
+    }
+    if (detail.segments[3] && detail.segments[3].text.includes("diferenciacion")) {
+      detail.segments[3].text = detail.segments[3].text.replace(
+        "diferenciacion",
+        "diferenciación"
+      );
+      editedCount += 1;
+    }
     return {
       detail: structuredClone(detail),
-      editedCount: Math.min(2, detail.segments.length),
+      editedCount,
       deletedCount: 0,
       engineUsed: engineOverride || mockSettings.llmProvider || "claude_cli",
       canUndo: true,
@@ -788,6 +808,10 @@ export const api = {
     }
     const detail = mockStore.find((d) => d.meeting.id === meetingId);
     if (!detail) throw new Error("Reunión no encontrada");
+    if (mockSnapshots[meetingId]) {
+      detail.segments = structuredClone(mockSnapshots[meetingId]);
+      delete mockSnapshots[meetingId];
+    }
     return structuredClone(detail);
   },
 
@@ -795,7 +819,36 @@ export const api = {
     if (isTauriRuntime()) {
       return invoke("has_transcript_undo_snapshot", { meetingId });
     }
-    return false;
+    return Boolean(mockSnapshots[meetingId]?.length);
+  },
+
+  async getOriginalTranscript(meetingId: string): Promise<TranscriptSegment[]> {
+    if (isTauriRuntime()) {
+      return invoke("get_original_transcript", { meetingId });
+    }
+    return structuredClone(mockSnapshots[meetingId] ?? []);
+  },
+
+  async restoreOriginalSegment(
+    meetingId: string,
+    segmentId: string
+  ): Promise<MeetingDetail> {
+    if (isTauriRuntime()) {
+      return invoke("restore_original_segment", { meetingId, segmentId });
+    }
+    const detail = mockStore.find((d) => d.meeting.id === meetingId);
+    if (!detail) throw new Error("Reunión no encontrada");
+    const orig = (mockSnapshots[meetingId] ?? []).find((s) => s.id === segmentId);
+    if (orig) {
+      const idx = detail.segments.findIndex((s) => s.id === segmentId);
+      if (idx >= 0) {
+        detail.segments[idx] = structuredClone(orig);
+      } else {
+        detail.segments.push(structuredClone(orig));
+        detail.segments.sort((a, b) => a.startMs - b.startMs);
+      }
+    }
+    return structuredClone(detail);
   },
 
   async listTemplates(): Promise<NoteTemplate[]> {

@@ -130,6 +130,9 @@ export function App() {
   const [isImportingAudio, setIsImportingAudio] = useState(false);
   const [isCleaningTranscript, setIsCleaningTranscript] = useState(false);
   const [canUndoCleanup, setCanUndoCleanup] = useState(false);
+  const [originalSegments, setOriginalSegments] = useState<TranscriptSegment[]>(
+    []
+  );
   const [isExtractingActions, setIsExtractingActions] = useState(false);
   const [saveState, setSaveState] = useState<"saved" | "saving">("saved");
   const [toast, setToast] = useState<string | null>(null);
@@ -196,13 +199,14 @@ export function App() {
   const loadMeeting = useCallback(
     async (id: string) => {
       try {
-        const [d, hasUndo] = await Promise.all([
+        const [d, origSegs] = await Promise.all([
           api.getMeetingDetail(id),
-          api.hasTranscriptUndoSnapshot(id),
+          api.getOriginalTranscript(id),
         ]);
         setDetail(d);
         setSelectedMeetingId(id);
-        setCanUndoCleanup(hasUndo);
+        setOriginalSegments(origSegs);
+        setCanUndoCleanup(origSegs.length > 0);
         setShowPostRecordingBanner(false);
         setHighlightedSegmentId(null);
         if (
@@ -287,14 +291,15 @@ export function App() {
         setFolders(fl);
 
         if (list.length > 0) {
-          const [firstDetail, firstUndo] = await Promise.all([
+          const [firstDetail, firstOriginals] = await Promise.all([
             api.getMeetingDetail(list[0].id),
-            api.hasTranscriptUndoSnapshot(list[0].id),
+            api.getOriginalTranscript(list[0].id),
           ]);
           if (mounted) {
             setDetail(firstDetail);
             setSelectedMeetingId(list[0].id);
-            setCanUndoCleanup(firstUndo);
+            setOriginalSegments(firstOriginals);
+            setCanUndoCleanup(firstOriginals.length > 0);
             setViewMode(
               firstDetail.meeting.enhancedNotes.trim().length > 0 &&
                 firstDetail.meeting.status === "completed"
@@ -789,6 +794,10 @@ export function App() {
       if (selectedIdRef.current === targetId) {
         setDetail(res.detail);
         setCanUndoCleanup(res.canUndo);
+        if (res.canUndo) {
+          const origs = await api.getOriginalTranscript(targetId);
+          setOriginalSegments(origs);
+        }
       }
       await refreshMeetingsList();
       const engineName =
@@ -812,8 +821,24 @@ export function App() {
       const restored = await api.undoTranscriptCleanup(detail.meeting.id);
       setDetail(restored);
       setCanUndoCleanup(false);
+      setOriginalSegments([]);
       await refreshMeetingsList();
       showToast(t.toastTranscriptUndone);
+    } catch (err) {
+      showToast(String(err));
+    }
+  };
+
+  const handleRestoreOriginalSegment = async (segmentId: string) => {
+    if (!detail) return;
+    try {
+      const updated = await api.restoreOriginalSegment(
+        detail.meeting.id,
+        segmentId
+      );
+      setDetail(updated);
+      await refreshMeetingsList();
+      showToast(t.toastSegmentRestored);
     } catch (err) {
       showToast(String(err));
     }
@@ -1336,6 +1361,7 @@ export function App() {
               isImportingAudio={isImportingAudio}
               isCleaningTranscript={isCleaningTranscript}
               canUndoCleanup={canUndoCleanup}
+              originalSegments={originalSegments}
               highlightedSegmentId={highlightedSegmentId}
               onClose={() => setDrawerOpen(false)}
               onRenameSpeaker={handleRenameSpeaker}
@@ -1348,6 +1374,7 @@ export function App() {
               onImportAudio={handleImportAudio}
               onCleanupTranscript={() => handleCleanupTranscript()}
               onUndoTranscriptCleanup={handleUndoTranscriptCleanup}
+              onRestoreOriginalSegment={handleRestoreOriginalSegment}
               onAskQuestion={(q, history) =>
                 api.askMeeting(detail.meeting.id, q, history)
               }

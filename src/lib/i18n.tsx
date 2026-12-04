@@ -300,6 +300,16 @@ export const MESSAGES = {
     cleaningTranscript: "Limpiando...",
     cleanupUndoBanner: "Transcripción mejorada con IA",
     cleanupUndoBtn: "Deshacer",
+    transcriptVerClean: "Limpia",
+    transcriptVerCompare: "Comparar",
+    transcriptVerOriginal: "Original",
+    transcriptOriginalReadonlyHint: "Versión original guardada antes de la limpieza",
+    transcriptEditedTag: "Corregido",
+    transcriptRemovedTag: "Eliminado en limpieza",
+    transcriptUseOriginalBtn: "Usar original",
+    transcriptRestoreTurnBtn: "Restaurar",
+    transcriptRestoreAllTitle: "Restaurar toda la transcripción original",
+    toastSegmentRestored: "Turno original restaurado.",
     toastTranscriptCleaned: (edited: number, deleted: number, engine: string) =>
       edited === 0 && deleted === 0
         ? `Transcripción revisada (${engine}): ya estaba limpia.`
@@ -809,6 +819,16 @@ export const MESSAGES = {
     cleaningTranscript: "Cleaning...",
     cleanupUndoBanner: "Transcript polished with AI",
     cleanupUndoBtn: "Undo",
+    transcriptVerClean: "Cleaned",
+    transcriptVerCompare: "Compare",
+    transcriptVerOriginal: "Original",
+    transcriptOriginalReadonlyHint: "Preserved original transcript before cleanup",
+    transcriptEditedTag: "Edited",
+    transcriptRemovedTag: "Removed in cleanup",
+    transcriptUseOriginalBtn: "Use original",
+    transcriptRestoreTurnBtn: "Restore",
+    transcriptRestoreAllTitle: "Restore full original transcript",
+    toastSegmentRestored: "Original turn restored.",
     toastTranscriptCleaned: (edited: number, deleted: number, engine: string) =>
       edited === 0 && deleted === 0
         ? `Transcript reviewed (${engine}): already clean.`
