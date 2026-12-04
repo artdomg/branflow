@@ -1,0 +1,132 @@
+@import "tailwindcss";
+
+:root {
+  /* Daylight Gallery Canvas */
+  --bg-light: #ffffff;
+  --bg-light-alt: #f1f5f9;
+  --bg-light-subtle: #e2e8f0;
+  --border-light: #e2e8f0;
+  --border-light-strong: #cbd5e1;
+  --ink-primary: #0b1120;
+  --ink-secondary: #475569;
+  --ink-muted: #5b6b80;
+
+  /* Midnight Acoustic Studio Canvas */
+  --bg-dark: #090d16;
+  --bg-dark-surface: #111827;
+  --bg-dark-elevated: #172033;
+  --border-dark: #1f2b42;
+  --border-dark-strong: #2d3d5c;
+  --dark-primary: #f8fafc;
+  --dark-secondary: #b0bed4;
+  --dark-muted: #8a9ab5;
+
+  /* Deliberate Signal Accent (Electric Cobalt) */
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-bright: #60a5fa;
+  --accent-soft: #eff6ff;
+  --accent-dark-soft: rgba(59, 130, 246, 0.16);
+  --accent-ink: #ffffff;
+
+  /* Strict Semantic States */
+  --ok: #15803d;
+  --ok-bright: #4ade80;
+  --ok-soft: rgba(34, 197, 94, 0.14);
+  --danger: #b91c1c;
+  --danger-bright: #f87171;
+  --danger-soft: rgba(239, 68, 68, 0.14);
+
+  /* Strict 2-font pairing */
+  --font-display: "Bricolage Grotesque", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+
+  /* Strict 3-size body scale below hero */
+  --text-heading: 1.75rem;
+  --text-body: 1rem;
+  --text-sm: 0.875rem;
+}
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    background-color: var(--bg-dark);
+    color: var(--ink-primary);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  body {
+    margin: 0;
+    background-color: var(--bg-light);
+    color: var(--ink-primary);
+    font-size: var(--text-body);
+    line-height: 1.6;
+    overflow-x: hidden;
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.type-heading {
+  font-family: var(--font-display);
+  font-size: var(--text-heading);
+  line-height: 1.18;
+  letter-spacing: -0.025em;
+}
+
+.type-body {
+  font-size: var(--text-body);
+  line-height: 1.62;
+}
+
+.type-sm {
+  font-size: var(--text-sm);
+  line-height: 1.48;
+}
+
+.bf-transition {
+  transition-property: color, background-color, border-color, opacity, transform, box-shadow;
+  transition-duration: 180ms;
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes bf-rise {
+  from {
+    opacity: 0.01;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.bf-enter {
+  animation: bf-rise 520ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.bf-enter-delay-1 {
+  animation: bf-rise 560ms cubic-bezier(0.22, 1, 0.36, 1) 80ms both;
+}
+
+.bf-enter-delay-2 {
+  animation: bf-rise 620ms cubic-bezier(0.22, 1, 0.36, 1) 160ms both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  .bf-enter,
+  .bf-enter-delay-1,
+  .bf-enter-delay-2 {
+    animation: none;
+  }
+  .bf-transition {
+    transition-duration: 1ms;
+  }
+}
