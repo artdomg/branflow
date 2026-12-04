@@ -13,6 +13,7 @@ pub const TRAY_ID: &str = "branflow-tray";
 const ITEM_OPEN: &str = "tray_open";
 const ITEM_NEW_NOTE: &str = "tray_new_note";
 const ITEM_TOGGLE_RECORD: &str = "tray_toggle_record";
+const ITEM_TOGGLE_MIC_MUTE: &str = "tray_toggle_mic_mute";
 const ITEM_NEXT_MEETING: &str = "tray_next_meeting";
 const ITEM_QUIT: &str = "tray_quit";
 
@@ -28,6 +29,7 @@ pub fn build_tray_menu(
     app: &AppHandle,
     is_en: bool,
     is_recording: bool,
+    mic_muted: bool,
     next_event: Option<&CalendarEvent>,
 ) -> tauri::Result<Menu<tauri::Wry>> {
     let open_label = if is_en {
@@ -63,6 +65,22 @@ pub fn build_tray_menu(
         .item(&new_note_item)
         .item(&record_item);
 
+    if is_recording {
+        let mic_label = if mic_muted {
+            if is_en {
+                "Unmute My Microphone"
+            } else {
+                "Activar mi micrófono"
+            }
+        } else if is_en {
+            "Mute My Microphone (Keep Call Audio)"
+        } else {
+            "Silenciar mi micrófono (seguir grabando llamada)"
+        };
+        let mic_item = MenuItemBuilder::with_id(ITEM_TOGGLE_MIC_MUTE, mic_label).build(app)?;
+        builder = builder.item(&mic_item);
+    }
+
     if let Some(ev) = next_event {
         let time_str = Local
             .timestamp_opt(ev.start_epoch, 0)
@@ -86,8 +104,14 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let state = app.state::<AppState>();
     let settings = state.db.get_settings().unwrap_or_default();
     let is_en = settings.ui_language.eq_ignore_ascii_case("en");
-    let is_recording = state.recorder.status().is_recording;
-    let menu = build_tray_menu(app, is_en, is_recording, None)?;
+    let rec_status = state.recorder.status();
+    let menu = build_tray_menu(
+        app,
+        is_en,
+        rec_status.is_recording,
+        rec_status.mic_muted,
+        None,
+    )?;
 
     let icon = Image::from_bytes(include_bytes!("../icons/tray-template.png"))?;
 
@@ -108,6 +132,13 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                 ITEM_TOGGLE_RECORD => {
                     show_main_window(app);
                     let _ = app.emit("tray:toggle-record", ());
+                }
+                ITEM_TOGGLE_MIC_MUTE => {
+                    let st = app.state::<AppState>();
+                    if let Ok(updated) = st.recorder.toggle_mic_mute() {
+                        refresh_tray_menu(app);
+                        let _ = app.emit("recording:status-changed", &updated);
+                    }
                 }
                 ITEM_NEXT_MEETING => {
                     let next_ev = {
@@ -148,14 +179,22 @@ pub fn refresh_tray_menu(app: &AppHandle) {
     let state = app.state::<AppState>();
     let settings = state.db.get_settings().unwrap_or_default();
     let is_en = settings.ui_language.eq_ignore_ascii_case("en");
-    let is_recording = state.recorder.status().is_recording;
+    let rec_status = state.recorder.status();
+    let is_recording = rec_status.is_recording;
+    let mic_muted = rec_status.mic_muted;
     let next_event = state.calendar.next_upcoming_event();
 
-    if let Ok(menu) = build_tray_menu(app, is_en, is_recording, next_event.as_ref()) {
+    if let Ok(menu) = build_tray_menu(app, is_en, is_recording, mic_muted, next_event.as_ref()) {
         let _ = tray.set_menu(Some(menu));
     }
     let tooltip = if is_recording {
-        if is_en {
+        if mic_muted {
+            if is_en {
+                "BranFlow — Recording (Mic muted)"
+            } else {
+                "BranFlow — Grabando (Mic silenciado)"
+            }
+        } else if is_en {
             "BranFlow — Recording"
         } else {
             "BranFlow — Grabando"

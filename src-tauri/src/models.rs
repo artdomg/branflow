@@ -131,6 +131,16 @@ pub struct BulkUpdateActionItemsPayload {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct CleanupTranscriptResponse {
+    pub detail: MeetingDetail,
+    pub edited_count: usize,
+    pub deleted_count: usize,
+    pub engine_used: String,
+    pub can_undo: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ExtractActionsResponse {
     pub action_items: Vec<ActionItem>,
     pub added_count: usize,
@@ -186,6 +196,10 @@ fn default_calendar_prompt_timeout_secs() -> u32 {
     30
 }
 
+fn default_voice_filter_strictness() -> f32 {
+    0.76
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AiCliConfig {
@@ -230,6 +244,10 @@ pub struct AppSettings {
     pub whisper_model: String,
     pub custom_model_path: Option<String>,
     pub language: String, // "auto", "es", "en", etc.
+    #[serde(default)]
+    pub custom_vocabulary: String, // Comma/newline-separated names, jargon, product terms
+    #[serde(default)]
+    pub auto_cleanup_transcript: bool,
     #[serde(default = "default_ui_language")]
     pub ui_language: String, // "es", "en"
     pub mic_device_name: Option<String>,
@@ -237,6 +255,12 @@ pub struct AppSettings {
     pub capture_microphone: bool,
     pub save_audio_wav: bool,
     pub diarization_sensitivity: f32, // 0.60 .. 0.92 (cosine similarity threshold)
+    #[serde(default = "default_true")]
+    pub voice_filter_enabled: bool,
+    #[serde(default = "default_voice_filter_strictness")]
+    pub voice_filter_strictness: f32, // 0.62 .. 0.88 (cosine similarity threshold against user voiceprint)
+    #[serde(default)]
+    pub mic_proximity_gate: f32, // 0.0 .. 0.06 (optional min RMS floor to ignore distant room voices)
     pub llm_provider: String, // "local_builtin", "claude_cli", "codex_cli", "agy_cli", "opencode_cli", "gemini_cli", "ollama", "openai_compatible"
     pub llm_base_url: String,
     pub llm_model: String,
@@ -265,12 +289,17 @@ impl Default for AppSettings {
             whisper_model: "base".to_string(),
             custom_model_path: None,
             language: "es".to_string(),
+            custom_vocabulary: String::new(),
+            auto_cleanup_transcript: false,
             ui_language: "es".to_string(),
             mic_device_name: None,
             capture_system_audio: true,
             capture_microphone: true,
             save_audio_wav: false,
             diarization_sensitivity: 0.78,
+            voice_filter_enabled: true,
+            voice_filter_strictness: 0.76,
+            mic_proximity_gate: 0.0,
             llm_provider: "local_builtin".to_string(),
             llm_base_url: "http://localhost:11434/v1".to_string(),
             llm_model: "llama3.2".to_string(),
@@ -360,6 +389,36 @@ pub struct WhisperModelInfo {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct UserVoiceProfile {
+    pub embedding: Vec<f32>,
+    pub pitch_hz: f32,
+    pub rms_baseline: f32,
+    pub sample_secs: f32,
+    pub enrolled_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserVoiceProfileSummary {
+    pub enrolled: bool,
+    pub pitch_hz: f32,
+    pub rms_baseline: f32,
+    pub sample_secs: f32,
+    pub enrolled_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceprintEnrollProgress {
+    pub elapsed_secs: f32,
+    pub total_secs: f32,
+    pub level: f32,
+    pub speech_secs: f32,
+    pub done: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AudioLevelsEvent {
     pub meeting_id: String,
     pub mic_level: f32,
@@ -368,6 +427,10 @@ pub struct AudioLevelsEvent {
     pub active_source: String, // "none" | "mic" | "system" | "both"
     pub system_tap_active: bool,
     pub mic_active: bool,
+    #[serde(default)]
+    pub mic_muted: bool,
+    #[serde(default)]
+    pub filtered_mic_count: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -386,6 +449,10 @@ pub struct ModelDownloadProgress {
 pub struct RecordingStatus {
     pub is_recording: bool,
     pub is_paused: bool,
+    #[serde(default)]
+    pub mic_muted: bool,
+    #[serde(default)]
+    pub filtered_mic_count: u32,
     pub meeting_id: Option<String>,
     pub elapsed_secs: f64,
     pub system_audio_active: bool,

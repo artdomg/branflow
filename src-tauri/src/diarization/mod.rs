@@ -4,7 +4,7 @@ use std::f32::consts::PI;
 use rustfft::{num_complex::Complex, FftPlanner};
 
 use crate::audio::TARGET_SAMPLE_RATE;
-use crate::models::SPEAKER_PALETTE;
+use crate::models::{UserVoiceProfile, SPEAKER_PALETTE};
 
 pub const EMBEDDING_DIM: usize = 52;
 
@@ -26,7 +26,9 @@ pub struct UtteranceSegmenter {
     silence_samples: usize,
     max_silence_samples: usize,
     min_speech_samples: usize,
-    max_speech_samples: usize,
+    soft_max_speech_samples: usize,
+    hard_max_speech_samples: usize,
+    soft_pause_samples: usize,
     noise_floor: f32,
     total_samples_seen: u64,
 }
@@ -37,13 +39,15 @@ impl UtteranceSegmenter {
         Self {
             pre_roll: VecDeque::with_capacity(sr / 3),
             pre_roll_max: (sr * 300) / 1000,         // 300ms pre-roll
-            active_buffer: Vec::with_capacity(sr * 10),
+            active_buffer: Vec::with_capacity(sr * 12),
             in_speech: false,
             speech_start_ms: 0,
             silence_samples: 0,
-            max_silence_samples: (sr * 750) / 1000,  // 750ms pause closes an utterance
-            min_speech_samples: (sr * 550) / 1000,   // Ignore blips < 550ms
-            max_speech_samples: sr * 10,             // Flush every 10s for responsive live UI
+            max_silence_samples: (sr * 750) / 1000,    // 750ms pause closes an utterance
+            min_speech_samples: (sr * 600) / 1000,     // Ignore short clicks/blips < 600ms
+            soft_max_speech_samples: sr * 10,          // After 10s, look for a natural breath/micro-pause
+            hard_max_speech_samples: sr * 20,          // Never exceed 20s per chunk
+            soft_pause_samples: (sr * 180) / 1000,     // 180ms dip is enough to split cleanly between phrases
             noise_floor: 0.004,
             total_samples_seen: 0,
         }
@@ -85,7 +89,7 @@ impl UtteranceSegmenter {
                 self.silence_samples = 0;
                 self.active_buffer.extend_from_slice(frame);
 
-                if self.active_buffer.len() >= self.max_speech_samples {
+                if self.active_buffer.len() >= self.hard_max_speech_samples {
                     let end_ms = ((self.total_samples_seen * 1000) / TARGET_SAMPLE_RATE as u64) as i64;
                     let chunk_samples = std::mem::take(&mut self.active_buffer);
                     out.push(SpeechChunk {
@@ -99,7 +103,11 @@ impl UtteranceSegmenter {
                 self.silence_samples += frame.len();
                 self.active_buffer.extend_from_slice(frame);
 
-                if self.silence_samples >= self.max_silence_samples {
+                // Split cleanly on a short 180ms micro-pause once past 10s so we don't chop mid-word
+                let hit_soft_pause = self.active_buffer.len() >= self.soft_max_speech_samples
+                    && self.silence_samples >= self.soft_pause_samples;
+
+                if self.silence_samples >= self.max_silence_samples || hit_soft_pause {
                     if let Some(chunk) = self.finalize_active(current_ms) {
                         out.push(chunk);
                     }
@@ -705,6 +713,95 @@ impl OnlineDiarizer {
     }
 }
 
+pub struct VoiceVerifyResult {
+    pub matched: bool,
+    pub score: f32,
+    pub chunk_rms: f32,
+}
+
+/// Computes the RMS energy over active speech frames (ignoring leading/trailing silence).
+pub fn compute_active_rms(samples: &[f32]) -> f32 {
+    if samples.is_empty() {
+        return 0.0;
+    }
+    let frame_len = 320usize; // 20ms at 16 kHz
+    let mut active_energy = 0.0f64;
+    let mut active_count = 0usize;
+    let mut max_rms = 0.0f32;
+    let mut frame_rms_list = Vec::new();
+    for frame in samples.chunks(frame_len) {
+        if frame.is_empty() {
+            continue;
+        }
+        let rms = (frame.iter().map(|s| s * s).sum::<f32>() / frame.len() as f32).sqrt();
+        if rms > max_rms {
+            max_rms = rms;
+        }
+        frame_rms_list.push(rms);
+    }
+    let thresh = (max_rms * 0.25).max(0.006);
+    for r in frame_rms_list {
+        if r >= thresh {
+            active_energy += (r as f64) * (r as f64);
+            active_count += 1;
+        }
+    }
+    if active_count == 0 {
+        return max_rms;
+    }
+    (active_energy / active_count as f64).sqrt() as f32
+}
+
+/// Verifies whether a microphone speech chunk matches the enrolled local user's voiceprint.
+/// Combines 52-D acoustic cosine similarity, F0 pitch consistency, and a soft far-field proximity check
+/// so other people speaking in the same room (e.g. while muted on Zoom/Meet) are cleanly ignored.
+pub fn verify_speaker_voiceprint(
+    samples: &[f32],
+    profile: &UserVoiceProfile,
+    strictness: f32,
+) -> VoiceVerifyResult {
+    let chunk_rms = compute_active_rms(samples);
+    if profile.embedding.len() != EMBEDDING_DIM {
+        return VoiceVerifyResult {
+            matched: true,
+            score: 1.0,
+            chunk_rms,
+        };
+    }
+
+    let fp = extract_voice_fingerprint(samples);
+    if fp.embedding.iter().all(|&v| v == 0.0) {
+        return VoiceVerifyResult {
+            matched: false,
+            score: 0.0,
+            chunk_rms,
+        };
+    }
+
+    let cos = cosine_similarity(&fp.embedding, &profile.embedding);
+    let mut score = cos;
+
+    // Penalize large F0 pitch divergence (e.g. another person with distinct vocal pitch in the room)
+    if fp.pitch_hz > 55.0 && profile.pitch_hz > 55.0 {
+        let ratio = (fp.pitch_hz / profile.pitch_hz).max(profile.pitch_hz / fp.pitch_hz);
+        if ratio > 1.32 {
+            score -= ((ratio - 1.32) * 0.42).min(0.28);
+        }
+    }
+
+    // Soft far-field penalty: voices far from the laptop mic arrive much quieter than close-talk baseline
+    if profile.rms_baseline > 0.015 && chunk_rms < profile.rms_baseline * 0.22 {
+        score -= 0.14;
+    }
+
+    let threshold = strictness.clamp(0.58, 0.90);
+    VoiceVerifyResult {
+        matched: score >= threshold,
+        score,
+        chunk_rms,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -796,5 +893,35 @@ mod tests {
             DiarizationMatch::Existing { speaker_id, .. } => assert_eq!(speaker_id, spk_b_id),
             _ => panic!("Expected Voice B to match existing speaker B"),
         }
+    }
+
+    #[test]
+    fn voiceprint_matches_owner_and_rejects_other_room_speaker() {
+        let owner_enroll = synth_voice(120.0, 520.0, 1460.0, 3.0);
+        let owner_call = synth_voice(124.0, 535.0, 1490.0, 2.0);
+        let room_person = synth_voice(235.0, 820.0, 2450.0, 2.0);
+
+        let fp = extract_voice_fingerprint(&owner_enroll);
+        let profile = UserVoiceProfile {
+            embedding: fp.embedding,
+            pitch_hz: fp.pitch_hz,
+            rms_baseline: compute_active_rms(&owner_enroll),
+            sample_secs: 3.0,
+            enrolled_at: "2026-12-04T00:00:00Z".into(),
+        };
+
+        let owner_check = verify_speaker_voiceprint(&owner_call, &profile, 0.76);
+        assert!(
+            owner_check.matched,
+            "Owner voice should match (score={})",
+            owner_check.score
+        );
+
+        let room_check = verify_speaker_voiceprint(&room_person, &profile, 0.76);
+        assert!(
+            !room_check.matched,
+            "Different person in room should be rejected (score={})",
+            room_check.score
+        );
     }
 }

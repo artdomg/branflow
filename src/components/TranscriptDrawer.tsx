@@ -6,8 +6,11 @@ import {
   Loader2,
   Mic,
   Plus,
+  RotateCcw,
   Search,
   Send,
+  Sparkles,
+  Trash2,
   Users,
   Volume2,
   X,
@@ -32,6 +35,8 @@ interface TranscriptDrawerProps {
   detail: MeetingDetail | null;
   isRecordingThis: boolean;
   isImportingAudio: boolean;
+  isCleaningTranscript: boolean;
+  canUndoCleanup: boolean;
   highlightedSegmentId: string | null;
   onClose: () => void;
   onRenameSpeaker: (
@@ -48,9 +53,12 @@ interface TranscriptDrawerProps {
     newSpeakerId: string
   ) => Promise<void>;
   onUpdateSegmentText: (segmentId: string, newText: string) => Promise<void>;
+  onDeleteSegment: (segmentId: string) => Promise<void>;
   onCiteSegment: (seg: TranscriptSegment) => void;
   onCreateActionFromSegment: (seg: TranscriptSegment) => Promise<void>;
   onImportAudio: () => void;
+  onCleanupTranscript: () => Promise<void>;
+  onUndoTranscriptCleanup: () => Promise<void>;
   onAskQuestion: (
     question: string,
     history: ChatMessage[]
@@ -61,15 +69,20 @@ export const TranscriptDrawer: React.FC<TranscriptDrawerProps> = ({
   detail,
   isRecordingThis,
   isImportingAudio,
+  isCleaningTranscript,
+  canUndoCleanup,
   highlightedSegmentId,
   onClose,
   onRenameSpeaker,
   onMergeSpeakers,
   onReassignSegment,
   onUpdateSegmentText,
+  onDeleteSegment,
   onCiteSegment,
   onCreateActionFromSegment,
   onImportAudio,
+  onCleanupTranscript,
+  onUndoTranscriptCleanup,
   onAskQuestion,
 }) => {
   const { t } = useI18n();
@@ -229,8 +242,8 @@ export const TranscriptDrawer: React.FC<TranscriptDrawerProps> = ({
       {/* TAB 1: LIVE TRANSCRIPT */}
       {activeTab === "transcript" && (
         <div className="flex flex-1 flex-col min-h-0">
-          <div className="flex items-center gap-2 border-b border-[var(--border)] px-3.5 py-2.5">
-            <div className="relative flex-1">
+          <div className="flex items-center gap-1.5 border-b border-[var(--border)] px-3.5 py-2.5">
+            <div className="relative min-w-0 flex-1">
               <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
               <input
                 type="text"
@@ -245,7 +258,7 @@ export const TranscriptDrawer: React.FC<TranscriptDrawerProps> = ({
               aria-label={t.filterSpeakerAria}
               value={filterSpeakerId}
               onChange={(e) => setFilterSpeakerId(e.target.value)}
-              className="cn-transition cn-select-compact max-w-[120px] rounded-md border border-[var(--border)] bg-[var(--bg-canvas)] text-scale-sm text-[var(--text-secondary)] focus:border-[var(--accent)] focus:outline-none cursor-pointer"
+              className="cn-transition cn-select-compact max-w-[96px] rounded-md border border-[var(--border)] bg-[var(--bg-canvas)] text-scale-sm text-[var(--text-secondary)] focus:border-[var(--accent)] focus:outline-none cursor-pointer"
             >
               <option value="all">{t.allSpeakers}</option>
               {speakers.map((s) => (
@@ -268,7 +281,46 @@ export const TranscriptDrawer: React.FC<TranscriptDrawerProps> = ({
                 <FileAudio className="h-3.5 w-3.5" />
               )}
             </button>
+
+            <button
+              type="button"
+              disabled={
+                isCleaningTranscript ||
+                isRecordingThis ||
+                detail.segments.length === 0
+              }
+              onClick={() => void onCleanupTranscript()}
+              title={t.cleanupTranscriptTitle}
+              className="cn-transition flex shrink-0 items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--bg-canvas)] px-2 py-1.5 text-scale-sm font-medium text-[var(--text-primary)] hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:opacity-45 cursor-pointer"
+            >
+              {isCleaningTranscript ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
+              ) : (
+                <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" />
+              )}
+              <span className="whitespace-nowrap text-[0.75rem]">
+                {isCleaningTranscript
+                  ? t.cleaningTranscript
+                  : t.cleanupTranscriptBtn}
+              </span>
+            </button>
           </div>
+
+          {canUndoCleanup && (
+            <div className="flex items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--accent-soft)] px-3.5 py-2 text-[0.78rem]">
+              <span className="font-medium text-[var(--accent)]">
+                {t.cleanupUndoBanner}
+              </span>
+              <button
+                type="button"
+                onClick={() => void onUndoTranscriptCleanup()}
+                className="cn-transition inline-flex items-center gap-1 rounded-md bg-[var(--bg-surface)] px-2 py-0.5 font-medium text-[var(--text-primary)] border border-[var(--border)] hover:border-[var(--accent)] cursor-pointer"
+              >
+                <RotateCcw className="h-3 w-3" />
+                <span>{t.cleanupUndoBtn}</span>
+              </button>
+            </div>
+          )}
 
           <div className="flex-1 overflow-y-auto px-4 py-3">
             {filteredSegments.length === 0 ? (
@@ -358,6 +410,15 @@ export const TranscriptDrawer: React.FC<TranscriptDrawerProps> = ({
                           >
                             <ListTodo className="h-3 w-3" />
                             <span>{t.addActionShort}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void onDeleteSegment(seg.id)}
+                            title={t.deleteSegmentTitle}
+                            aria-label={t.deleteSegmentTitle}
+                            className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--recording-soft)] hover:text-[var(--recording)] cursor-pointer"
+                          >
+                            <Trash2 className="h-3 w-3" />
                           </button>
                         </div>
                       </div>

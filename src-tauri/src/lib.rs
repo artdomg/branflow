@@ -29,14 +29,15 @@ use crate::integrations::{
 use crate::models::{
     ActionItem, ActiveCallApp, AiCliConfig, AiCliProviderInfo, AiCliVerifyResult, AppSettings,
     AudioDeviceInfo, BulkUpdateActionItemsPayload, CalendarEvent, CalendarStatus, ChatMessage,
-    CreateActionItemPayload, CreateTicketRequest, ExtractActionsResponse, Meeting, MeetingDetail,
-    MeetingPromptPayload, MeetingSummary, NoteTemplate, RecordingStatus, UpdateActionItemPayload,
-    UpdateMeetingPayload, WhisperModelInfo,
+    CleanupTranscriptResponse, CreateActionItemPayload, CreateTicketRequest,
+    ExtractActionsResponse, Meeting, MeetingDetail, MeetingPromptPayload, MeetingSummary,
+    NoteTemplate, RecordingStatus, UpdateActionItemPayload, UpdateMeetingPayload,
+    UserVoiceProfileSummary, WhisperModelInfo,
 };
 use crate::recording::RecordingManager;
 use crate::transcribe::{
-    available_models, download_whisper_model, resolve_active_model_path, SharedWhisperEngine,
-    WhisperEngine,
+    available_models, build_whisper_prompt, cleanup, download_whisper_model,
+    resolve_active_model_path, SharedWhisperEngine, WhisperEngine,
 };
 
 pub struct AppState {
@@ -185,6 +186,17 @@ fn update_segment_text(
 }
 
 #[tauri::command]
+fn delete_transcript_segment(
+    state: State<'_, AppState>,
+    segment_id: String,
+) -> Result<String, String> {
+    state
+        .db
+        .delete_transcript_segment(&segment_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn list_templates(state: State<'_, AppState>) -> Result<Vec<NoteTemplate>, String> {
     state.db.list_templates().map_err(|e| e.to_string())
 }
@@ -286,6 +298,50 @@ fn toggle_pause_recording(state: State<'_, AppState>) -> Result<RecordingStatus,
 }
 
 #[tauri::command]
+fn toggle_mic_mute(app: AppHandle, state: State<'_, AppState>) -> Result<RecordingStatus, String> {
+    let status = state
+        .recorder
+        .toggle_mic_mute()
+        .map_err(|e| e.to_string())?;
+    tray::refresh_tray_menu(&app);
+    Ok(status)
+}
+
+#[tauri::command]
+fn get_user_voice_profile(state: State<'_, AppState>) -> Result<UserVoiceProfileSummary, String> {
+    state
+        .db
+        .get_user_voice_profile_summary()
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn enroll_user_voiceprint(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<UserVoiceProfileSummary, String> {
+    let settings = state.db.get_settings().unwrap_or_default();
+    let recorder = state.recorder.clone();
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || recorder.enroll_voiceprint(app, db, settings))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn clear_user_voice_profile(state: State<'_, AppState>) -> Result<UserVoiceProfileSummary, String> {
+    state
+        .db
+        .clear_user_voice_profile()
+        .map_err(|e| e.to_string())?;
+    state
+        .db
+        .get_user_voice_profile_summary()
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn stop_recording(app: AppHandle, state: State<'_, AppState>) -> Result<RecordingStatus, String> {
     let status = state.recorder.stop(&state.db).map_err(|e| e.to_string())?;
     tray::refresh_tray_menu(&app);
@@ -338,6 +394,9 @@ async fn import_and_transcribe_audio(
             .collect::<Vec<_>>();
 
         let mut diarizer = OnlineDiarizer::new(existing_remote, settings.diarization_sensitivity);
+        let mut recent_tail = String::new();
+        let meeting_title = detail.meeting.title.clone();
+        let custom_vocab = settings.custom_vocabulary.clone();
 
         for chunk in chunks {
             let speaker_id = match diarizer.identify(&chunk.samples) {
@@ -380,9 +439,25 @@ async fn import_and_transcribe_audio(
                 }
             };
 
-            if let Ok(Some(text)) =
-                whisper.transcribe_chunk(&model_path, &chunk.samples, &effective_language)
+            let prompt = build_whisper_prompt(&meeting_title, &custom_vocab, &recent_tail);
+            let prompt_opt = if prompt.is_empty() {
+                None
+            } else {
+                Some(prompt.as_str())
+            };
+
+            if let Ok(Some((text, confidence))) =
+                whisper.transcribe_chunk(&model_path, &chunk.samples, &effective_language, prompt_opt)
             {
+                if !recent_tail.is_empty() {
+                    recent_tail.push(' ');
+                }
+                recent_tail.push_str(&text);
+                let chars: Vec<char> = recent_tail.chars().collect();
+                if chars.len() > 220 {
+                    recent_tail = chars[chars.len() - 220..].iter().collect();
+                }
+
                 let seg = db.insert_transcript_segment(
                     &mid,
                     &speaker_id,
@@ -390,7 +465,7 @@ async fn import_and_transcribe_audio(
                     chunk.start_ms,
                     chunk.end_ms,
                     &text,
-                    0.95,
+                    confidence,
                 )?;
                 let _ = app.emit("transcript:segment", &seg);
             }
@@ -402,6 +477,70 @@ async fn import_and_transcribe_audio(
     .await
     .map_err(|e| e.to_string())?
     .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn cleanup_transcript(
+    state: State<'_, AppState>,
+    meeting_id: String,
+    engine_override: Option<String>,
+) -> Result<CleanupTranscriptResponse, String> {
+    let detail = state
+        .db
+        .get_meeting_detail(&meeting_id)
+        .map_err(|e| e.to_string())?;
+    let mut settings = state.db.get_settings().map_err(|e| e.to_string())?;
+    if let Some(eng) = engine_override.filter(|s| !s.trim().is_empty()) {
+        settings.llm_provider = eng;
+    }
+
+    let plan = cleanup::build_transcript_cleanup_plan(&detail, &settings)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let (edited_count, deleted_count) = state
+        .db
+        .apply_transcript_cleanup(&meeting_id, &plan.ops)
+        .map_err(|e| e.to_string())?;
+
+    let refreshed = state
+        .db
+        .get_meeting_detail(&meeting_id)
+        .map_err(|e| e.to_string())?;
+    let can_undo = state
+        .db
+        .has_transcript_undo_snapshot(&meeting_id)
+        .unwrap_or(false);
+
+    Ok(CleanupTranscriptResponse {
+        detail: refreshed,
+        edited_count,
+        deleted_count,
+        engine_used: plan.engine_used,
+        can_undo,
+    })
+}
+
+#[tauri::command]
+fn undo_transcript_cleanup(
+    state: State<'_, AppState>,
+    meeting_id: String,
+) -> Result<MeetingDetail, String> {
+    state
+        .db
+        .undo_transcript_cleanup(&meeting_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn has_transcript_undo_snapshot(
+    state: State<'_, AppState>,
+    meeting_id: String,
+) -> Result<bool, String> {
+    state
+        .db
+        .has_transcript_undo_snapshot(&meeting_id)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1016,6 +1155,7 @@ pub fn run() {
             merge_speakers,
             reassign_segment_speaker,
             update_segment_text,
+            delete_transcript_segment,
             list_templates,
             get_settings,
             save_settings,
@@ -1027,8 +1167,15 @@ pub fn run() {
             get_recording_status,
             start_recording,
             toggle_pause_recording,
+            toggle_mic_mute,
             stop_recording,
+            get_user_voice_profile,
+            enroll_user_voiceprint,
+            clear_user_voice_profile,
             import_and_transcribe_audio,
+            cleanup_transcript,
+            undo_transcript_cleanup,
+            has_transcript_undo_snapshot,
             enhance_notes,
             ask_meeting,
             export_meeting_markdown,

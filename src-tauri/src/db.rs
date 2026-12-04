@@ -10,7 +10,8 @@ use crate::integrations::ProviderConfig;
 use crate::models::{
     ActionItem, AppSettings, BulkUpdateActionItemsPayload, CreateActionItemPayload, Meeting,
     MeetingDetail, MeetingSummary, NoteTemplate, Speaker, TranscriptSegment,
-    UpdateActionItemPayload, UpdateMeetingPayload, LOCAL_USER_COLOR,
+    UpdateActionItemPayload, UpdateMeetingPayload, UserVoiceProfile, UserVoiceProfileSummary,
+    LOCAL_USER_COLOR,
 };
 
 pub struct Database {
@@ -140,6 +141,13 @@ impl Database {
                 enabled INTEGER NOT NULL DEFAULT 0,
                 config_json TEXT NOT NULL DEFAULT '{}',
                 updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS transcript_snapshots (
+                meeting_id TEXT PRIMARY KEY,
+                segments_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (meeting_id) REFERENCES meetings(id) ON DELETE CASCADE
             );
 
             CREATE VIRTUAL TABLE IF NOT EXISTS meetings_fts USING fts5(
@@ -1019,6 +1027,161 @@ impl Database {
         Ok(())
     }
 
+    pub fn delete_transcript_segment(&self, segment_id: &str) -> Result<String> {
+        let conn = self.conn.lock().unwrap();
+        let meeting_id: String = conn.query_row(
+            "SELECT meeting_id FROM transcript_segments WHERE id = ?1",
+            params![segment_id],
+            |r| r.get(0),
+        )?;
+        conn.execute(
+            "DELETE FROM transcript_segments WHERE id = ?1",
+            params![segment_id],
+        )?;
+        Self::reindex_meeting_fts_locked(&conn, &meeting_id)?;
+        Ok(meeting_id)
+    }
+
+    pub fn has_transcript_undo_snapshot(&self, meeting_id: &str) -> Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        let exists: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM transcript_snapshots WHERE meeting_id = ?1",
+            params![meeting_id],
+            |r| r.get(0),
+        )?;
+        Ok(exists > 0)
+    }
+
+    /// Snapshots original segments for 1-click Undo, then atomically applies transcript cleanup edits & deletes.
+    pub fn apply_transcript_cleanup(
+        &self,
+        meeting_id: &str,
+        ops: &[crate::transcribe::cleanup::SegmentCleanupOp],
+    ) -> Result<(usize, usize)> {
+        if ops.is_empty() {
+            return Ok((0, 0));
+        }
+
+        // Capture full current segments before modifying so Undo restores deleted turns too
+        let snapshot_rows: Vec<(String, String, String, i64, i64, String, f32, String)> = {
+            let conn = self.conn.lock().unwrap();
+            let mut stmt = conn.prepare(
+                "SELECT id, speaker_id, source, start_ms, end_ms, text, confidence, created_at
+                 FROM transcript_segments
+                 WHERE meeting_id = ?1
+                 ORDER BY start_ms ASC, created_at ASC",
+            )?;
+            let rows = stmt
+                .query_map(params![meeting_id], |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                        r.get(7)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+
+        let snapshot_json = serde_json::to_string(&snapshot_rows)?;
+        let now = Utc::now().to_rfc3339();
+
+        let mut edited = 0usize;
+        let mut deleted = 0usize;
+
+        {
+            let mut conn = self.conn.lock().unwrap();
+            let tx = conn.transaction()?;
+
+            tx.execute(
+                "INSERT OR REPLACE INTO transcript_snapshots (meeting_id, segments_json, created_at)
+                 VALUES (?1, ?2, ?3)",
+                params![meeting_id, snapshot_json, now],
+            )?;
+
+            for op in ops {
+                match op {
+                    crate::transcribe::cleanup::SegmentCleanupOp::Edit { id, new_text } => {
+                        let changed = tx.execute(
+                            "UPDATE transcript_segments SET text = ?1 WHERE id = ?2 AND meeting_id = ?3",
+                            params![new_text.trim(), id, meeting_id],
+                        )?;
+                        if changed > 0 {
+                            edited += 1;
+                        }
+                    }
+                    crate::transcribe::cleanup::SegmentCleanupOp::Delete { id } => {
+                        let removed = tx.execute(
+                            "DELETE FROM transcript_segments WHERE id = ?1 AND meeting_id = ?2",
+                            params![id, meeting_id],
+                        )?;
+                        if removed > 0 {
+                            deleted += 1;
+                        }
+                    }
+                }
+            }
+
+            tx.commit()?;
+            Self::reindex_meeting_fts_locked(&conn, meeting_id)?;
+        }
+
+        Ok((edited, deleted))
+    }
+
+    /// Restores the pre-cleanup transcript snapshot for a meeting and removes the snapshot.
+    pub fn undo_transcript_cleanup(&self, meeting_id: &str) -> Result<MeetingDetail> {
+        let snapshot_json: Option<String> = {
+            let conn = self.conn.lock().unwrap();
+            conn.query_row(
+                "SELECT segments_json FROM transcript_snapshots WHERE meeting_id = ?1",
+                params![meeting_id],
+                |r| r.get(0),
+            )
+            .optional()?
+        };
+
+        let Some(json) = snapshot_json else {
+            return self.get_meeting_detail(meeting_id);
+        };
+
+        let rows: Vec<(String, String, String, i64, i64, String, f32, String)> =
+            serde_json::from_str(&json)?;
+
+        {
+            let mut conn = self.conn.lock().unwrap();
+            let tx = conn.transaction()?;
+            tx.execute(
+                "DELETE FROM transcript_segments WHERE meeting_id = ?1",
+                params![meeting_id],
+            )?;
+            for (id, speaker_id, source, start_ms, end_ms, text, confidence, created_at) in rows {
+                tx.execute(
+                    "INSERT INTO transcript_segments
+                     (id, meeting_id, speaker_id, source, start_ms, end_ms, text, confidence, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                    params![
+                        id, meeting_id, speaker_id, source, start_ms, end_ms, text, confidence,
+                        created_at
+                    ],
+                )?;
+            }
+            tx.execute(
+                "DELETE FROM transcript_snapshots WHERE meeting_id = ?1",
+                params![meeting_id],
+            )?;
+            tx.commit()?;
+            Self::reindex_meeting_fts_locked(&conn, meeting_id)?;
+        }
+
+        self.get_meeting_detail(meeting_id)
+    }
+
     pub fn list_templates(&self) -> Result<Vec<NoteTemplate>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
@@ -1091,6 +1254,54 @@ impl Database {
             "INSERT OR REPLACE INTO settings (key, value) VALUES ('app_settings', ?1)",
             params![json],
         )?;
+        Ok(())
+    }
+
+    pub fn get_user_voice_profile(&self) -> Result<Option<UserVoiceProfile>> {
+        let conn = self.conn.lock().unwrap();
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'user_voice_profile'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(raw.and_then(|json| serde_json::from_str::<UserVoiceProfile>(&json).ok()))
+    }
+
+    pub fn get_user_voice_profile_summary(&self) -> Result<UserVoiceProfileSummary> {
+        if let Some(p) = self.get_user_voice_profile()? {
+            Ok(UserVoiceProfileSummary {
+                enrolled: true,
+                pitch_hz: p.pitch_hz,
+                rms_baseline: p.rms_baseline,
+                sample_secs: p.sample_secs,
+                enrolled_at: Some(p.enrolled_at),
+            })
+        } else {
+            Ok(UserVoiceProfileSummary {
+                enrolled: false,
+                pitch_hz: 0.0,
+                rms_baseline: 0.0,
+                sample_secs: 0.0,
+                enrolled_at: None,
+            })
+        }
+    }
+
+    pub fn save_user_voice_profile(&self, profile: &UserVoiceProfile) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        let json = serde_json::to_string(profile)?;
+        conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES ('user_voice_profile', ?1)",
+            params![json],
+        )?;
+        Ok(())
+    }
+
+    pub fn clear_user_voice_profile(&self) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM settings WHERE key = 'user_voice_profile'", [])?;
         Ok(())
     }
 

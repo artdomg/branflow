@@ -9,13 +9,17 @@ import {
   Loader2,
   Menu,
   Mic,
+  MicOff,
   PanelRight,
   Pause,
   Play,
+  RotateCcw,
+  ShieldCheck,
   Sparkles,
   Square,
   Trash2,
   Volume2,
+  Wand2,
   X,
 } from "lucide-react";
 import type {
@@ -54,11 +58,15 @@ interface NoteWorkspaceProps {
   recordingStatus: RecordingStatus;
   audioLevels: AudioLevelsEvent | null;
   isEnhancing: boolean;
+  isCleaningTranscript: boolean;
+  canUndoCleanup: boolean;
   isExtractingActions: boolean;
   showPostRecordingBanner: boolean;
   saveState: "saved" | "saving";
   drawerOpen: boolean;
   onDismissPostRecordingBanner: () => void;
+  onCleanupTranscript: () => Promise<void>;
+  onUndoTranscriptCleanup: () => Promise<void>;
   onChangeAiEngine: (engine: string) => void;
   onUpdateField: (patch: {
     title?: string;
@@ -76,6 +84,7 @@ interface NoteWorkspaceProps {
   onDeleteMeeting: () => void;
   onStartRecording: () => void;
   onTogglePause: () => void;
+  onToggleMicMute: () => void;
   onStopRecording: () => void;
   onEnhanceNotes: (templateId: string) => void;
   onExtractActions: (engineOverride?: string) => Promise<void>;
@@ -110,17 +119,22 @@ export const NoteWorkspace: React.FC<NoteWorkspaceProps> = ({
   recordingStatus,
   audioLevels,
   isEnhancing,
+  isCleaningTranscript,
+  canUndoCleanup,
   isExtractingActions,
   showPostRecordingBanner,
   saveState,
   drawerOpen,
   onDismissPostRecordingBanner,
+  onCleanupTranscript,
+  onUndoTranscriptCleanup,
   onChangeAiEngine,
   onUpdateField,
   onOpenProjectPicker,
   onDeleteMeeting,
   onStartRecording,
   onTogglePause,
+  onToggleMicMute,
   onStopRecording,
   onEnhanceNotes,
   onExtractActions,
@@ -174,6 +188,12 @@ export const NoteWorkspace: React.FC<NoteWorkspaceProps> = ({
 
   const micLevel = isRecordingThis ? audioLevels?.micLevel ?? 0 : 0;
   const sysLevel = isRecordingThis ? audioLevels?.systemLevel ?? 0 : 0;
+  const isMicMuted = isRecordingThis
+    ? Boolean(audioLevels?.micMuted ?? recordingStatus.micMuted)
+    : false;
+  const filteredMicCount = isRecordingThis
+    ? audioLevels?.filteredMicCount ?? recordingStatus.filteredMicCount ?? 0
+    : 0;
 
   const handleCopyMarkdown = async () => {
     const md = await onExportMarkdown();
@@ -488,32 +508,119 @@ export const NoteWorkspace: React.FC<NoteWorkspaceProps> = ({
             )}
           </div>
 
-          {/* Post-recording prompt to immediately extract Action Items */}
+          {/* Post-recording next steps bar (Clean transcript | Enhance notes | Extract actions) */}
           {showPostRecordingBanner &&
             !isRecordingThis &&
-            viewMode !== "actions" &&
             segments.length > 0 && (
-              <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border)] bg-[var(--accent-soft)] px-4 py-2.5 text-scale-sm">
-                <span className="text-[var(--text-primary)]">
-                  {t.postRecordingPrompt}
-                </span>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={isExtractingActions}
-                    onClick={handleDockExtractActions}
-                    className="cn-transition inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 py-1 font-medium text-[var(--accent-ink)] hover:bg-[var(--accent-hover)] cursor-pointer"
-                  >
-                    <ListChecks className="h-3.5 w-3.5" />
-                    <span>{t.extractActionsDock}</span>
-                  </button>
+              <div className="mt-4 space-y-2.5 rounded-xl border border-[var(--accent)]/35 bg-[var(--bg-surface)] px-4 py-3 text-scale-sm shadow-[0_1px_4px_rgba(0,0,0,0.04)]">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2 min-w-0">
+                    <span className="font-semibold text-[var(--text-primary)]">
+                      {t.postRecordingTitle}
+                    </span>
+                    <span className="text-[var(--text-muted)]">·</span>
+                    <span className="text-[var(--text-secondary)]">
+                      {t.postRecordingMeta(segments.length)}
+                    </span>
+                  </div>
                   <button
                     type="button"
                     aria-label={t.dismissBanner}
                     onClick={onDismissPostRecordingBanner}
-                    className="rounded p-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                    className="cn-transition rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] cursor-pointer"
                   >
                     <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {/* 1. Clean up transcript with AI */}
+                  <div className="inline-flex items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={isCleaningTranscript}
+                      onClick={() => void onCleanupTranscript()}
+                      title={t.cleanupTranscriptTitle}
+                      className={`cn-transition inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border px-3 py-1.5 font-medium disabled:opacity-60 cursor-pointer ${
+                        canUndoCleanup
+                          ? "border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)]"
+                          : "border-[var(--border)] bg-[var(--bg-canvas)] text-[var(--text-primary)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                      }`}
+                    >
+                      {isCleaningTranscript ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : canUndoCleanup ? (
+                        <Check className="h-3.5 w-3.5" />
+                      ) : (
+                        <Wand2 className="h-3.5 w-3.5 text-[var(--accent)]" />
+                      )}
+                      <span>
+                        {isCleaningTranscript
+                          ? t.cleaningTranscript
+                          : canUndoCleanup
+                          ? t.postRecCleanedDone
+                          : t.postRecCleanTranscript}
+                      </span>
+                    </button>
+                    {canUndoCleanup && !isCleaningTranscript && (
+                      <button
+                        type="button"
+                        onClick={() => void onUndoTranscriptCleanup()}
+                        title={t.cleanupUndoBtn}
+                        className="cn-transition inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--bg-canvas)] px-2 py-1.5 text-[0.75rem] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                        <span>{t.cleanupUndoBtn}</span>
+                      </button>
+                    )}
+                  </div>
+
+                  {/* 2. Enhance notes */}
+                  <button
+                    type="button"
+                    disabled={isEnhancing}
+                    onClick={handleRunEnhance}
+                    className={`cn-transition inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border px-3 py-1.5 font-medium disabled:opacity-60 cursor-pointer ${
+                      meeting.enhancedNotes.trim().length > 0
+                        ? "border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)]"
+                        : "border-[var(--border)] bg-[var(--bg-canvas)] text-[var(--text-primary)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                    }`}
+                  >
+                    {isEnhancing ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : meeting.enhancedNotes.trim().length > 0 ? (
+                      <Check className="h-3.5 w-3.5" />
+                    ) : (
+                      <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" />
+                    )}
+                    <span>
+                      {isEnhancing
+                        ? t.enhancing
+                        : meeting.enhancedNotes.trim().length > 0
+                        ? t.postRecEnhancedDone
+                        : t.postRecEnhanceNotes}
+                    </span>
+                  </button>
+
+                  {/* 3. Extract action items */}
+                  <button
+                    type="button"
+                    disabled={isExtractingActions}
+                    onClick={handleDockExtractActions}
+                    className="cn-transition inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-[var(--accent)] px-3 py-1.5 font-medium text-[var(--accent-ink)] hover:bg-[var(--accent-hover)] disabled:opacity-60 cursor-pointer"
+                  >
+                    {isExtractingActions ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <ListChecks className="h-3.5 w-3.5" />
+                    )}
+                    <span>
+                      {isExtractingActions
+                        ? t.extractingActions
+                        : actionItems.length > 0
+                        ? t.postRecExtractedDone(actionItems.length)
+                        : t.postRecExtractActions}
+                    </span>
                   </button>
                 </div>
               </div>
@@ -663,22 +770,22 @@ export const NoteWorkspace: React.FC<NoteWorkspaceProps> = ({
 
       {/* Soft bottom fade + Floating Dock (Record | Extract Actions | Enhance Notes) */}
       <div
-        className="pointer-events-none absolute inset-x-0 bottom-0 flex justify-center px-3 pb-4 pt-8"
+        className="@container pointer-events-none absolute inset-x-0 bottom-0 flex justify-center px-3 pb-4 pt-8"
         style={{
           background:
             "linear-gradient(to top, var(--bg-canvas) 62%, transparent 100%)",
         }}
       >
         <div
-          className="pointer-events-auto flex max-w-full items-center justify-between gap-2 rounded-2xl border border-[var(--border)] bg-[var(--bg-surface)] px-2.5 py-2 sm:px-3"
+          className="pointer-events-auto flex max-w-full flex-wrap items-center justify-center gap-1.5 @[560px]:gap-2 rounded-2xl border border-[var(--border)] bg-[var(--bg-surface)] px-2.5 py-2"
           style={{ boxShadow: "var(--shadow-float)" }}
         >
-          <div className="flex items-center gap-1.5 sm:gap-2">
+          <div className="flex shrink-0 items-center gap-1.5">
             {!isRecordingThis ? (
               <button
                 type="button"
                 onClick={onStartRecording}
-                className="cn-transition flex items-center gap-2 whitespace-nowrap rounded-xl bg-[var(--bg-subtle)] px-3 py-1.5 text-scale-sm font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                className="cn-transition flex items-center gap-2 whitespace-nowrap rounded-xl bg-[var(--bg-subtle)] px-2.5 @[520px]:px-3 py-1.5 text-scale-sm font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
               >
                 <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-[var(--recording)]" />
                 <span>{t.recordCall}</span>
@@ -689,7 +796,7 @@ export const NoteWorkspace: React.FC<NoteWorkspaceProps> = ({
                   type="button"
                   onClick={onStopRecording}
                   title={t.stopRecording}
-                  className="cn-transition flex items-center gap-1.5 whitespace-nowrap rounded-xl bg-[var(--recording)] px-3 py-1.5 text-scale-sm font-medium text-white hover:opacity-90 cursor-pointer"
+                  className="cn-transition flex items-center gap-1.5 whitespace-nowrap rounded-xl bg-[var(--recording)] px-2.5 @[520px]:px-3 py-1.5 text-scale-sm font-medium text-white hover:opacity-90 cursor-pointer"
                 >
                   <Square className="h-3 w-3 fill-current" />
                   <span className="tabular-nums">
@@ -711,24 +818,43 @@ export const NoteWorkspace: React.FC<NoteWorkspaceProps> = ({
                   )}
                 </button>
 
+                <button
+                  type="button"
+                  onClick={onToggleMicMute}
+                  aria-label={isMicMuted ? t.unmuteMicTitle : t.muteMicTitle}
+                  title={isMicMuted ? t.unmuteMicTitle : t.muteMicTitle}
+                  className={`cn-transition flex items-center gap-1.5 rounded-lg p-1.5 text-scale-sm font-medium cursor-pointer ${
+                    isMicMuted
+                      ? "bg-[var(--recording-soft)] text-[var(--recording)]"
+                      : "text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  {isMicMuted ? (
+                    <MicOff className="h-4 w-4 shrink-0" />
+                  ) : (
+                    <Mic className="h-4 w-4 shrink-0" />
+                  )}
+                </button>
+
                 <div
-                  className="hidden sm:flex items-center gap-2.5 border-l border-[var(--border)] pl-2.5 text-scale-sm text-[var(--text-muted)]"
+                  className="hidden @[520px]:flex items-center gap-2 border-l border-[var(--border)] pl-2 text-scale-sm text-[var(--text-muted)]"
                   title={t.audioLevelsTitle}
                 >
-                  <div className="flex items-center gap-1">
-                    <Mic className="h-3.5 w-3.5 text-[var(--accent)]" />
-                    <div className="h-1.5 w-9 overflow-hidden rounded-full bg-[var(--bg-subtle)]">
-                      <div
-                        className="h-full rounded-full bg-[var(--accent)]"
-                        style={{
-                          width: `${Math.max(8, Math.round(micLevel * 100))}%`,
-                        }}
-                      />
+                  {!isMicMuted && (
+                    <div className="flex items-center gap-1">
+                      <div className="h-1.5 w-7 overflow-hidden rounded-full bg-[var(--bg-subtle)]">
+                        <div
+                          className="h-full rounded-full bg-[var(--accent)]"
+                          style={{
+                            width: `${Math.max(8, Math.round(micLevel * 100))}%`,
+                          }}
+                        />
+                      </div>
                     </div>
-                  </div>
+                  )}
                   <div className="flex items-center gap-1">
                     <Volume2 className="h-3.5 w-3.5 text-[#2563EB]" />
-                    <div className="h-1.5 w-9 overflow-hidden rounded-full bg-[var(--bg-subtle)]">
+                    <div className="h-1.5 w-7 overflow-hidden rounded-full bg-[var(--bg-subtle)]">
                       <div
                         className="h-full rounded-full bg-[#2563EB]"
                         style={{
@@ -737,19 +863,29 @@ export const NoteWorkspace: React.FC<NoteWorkspaceProps> = ({
                       />
                     </div>
                   </div>
+                  {filteredMicCount > 0 && (
+                    <span
+                      title={t.filteredMicTooltip(filteredMicCount)}
+                      className="inline-flex items-center gap-0.5 text-[0.75rem] font-medium text-[var(--accent)] tabular-nums"
+                    >
+                      <ShieldCheck className="h-3.5 w-3.5" />
+                      <span>{filteredMicCount}</span>
+                    </span>
+                  )}
                 </div>
               </>
             )}
           </div>
 
-          <div className="hidden h-5 w-px bg-[var(--border)] sm:block" />
+          <div className="hidden h-5 w-px bg-[var(--border)] @[480px]:block" />
 
           {/* Prominent Extract Action Items CTA */}
           <button
             type="button"
             disabled={isExtractingActions}
             onClick={handleDockExtractActions}
-            className="cn-transition flex items-center gap-1.5 whitespace-nowrap rounded-xl border border-[var(--border)] bg-[var(--bg-canvas)] px-3 py-1.5 text-scale-sm font-medium text-[var(--text-primary)] hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:opacity-60 cursor-pointer"
+            title={t.extractActionsDock}
+            className="cn-transition flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-[var(--border)] bg-[var(--bg-canvas)] px-2.5 @[520px]:px-3 py-1.5 text-scale-sm font-medium text-[var(--text-primary)] hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:opacity-60 cursor-pointer"
           >
             {isExtractingActions ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -763,28 +899,30 @@ export const NoteWorkspace: React.FC<NoteWorkspaceProps> = ({
             </span>
           </button>
 
-          <div className="hidden h-5 w-px bg-[var(--border)] md:block" />
+          <div className="hidden h-5 w-px bg-[var(--border)] @[640px]:block" />
 
           {/* Template Picker + Enhance Notes CTA */}
-          <div className="flex items-center gap-2">
-            <select
-              aria-label={t.templateAria}
-              value={meeting.templateId || "executive_summary"}
-              onChange={(e) => onUpdateField({ templateId: e.target.value })}
-              className="cn-transition cn-select-compact hidden md:block max-w-[165px] rounded-lg border border-transparent bg-[var(--bg-subtle)] text-scale-sm text-[var(--text-primary)] hover:border-[var(--border-strong)] focus:border-[var(--accent)] focus:outline-none cursor-pointer"
-            >
-              {templates.map((tpl) => (
-                <option key={tpl.id} value={tpl.id}>
-                  {t.templates[tpl.id] ?? tpl.name}
-                </option>
-              ))}
-            </select>
+          <div className="flex shrink-0 items-center gap-1.5 @[560px]:gap-2">
+            {!isRecordingThis && (
+              <select
+                aria-label={t.templateAria}
+                value={meeting.templateId || "executive_summary"}
+                onChange={(e) => onUpdateField({ templateId: e.target.value })}
+                className="cn-transition cn-select-compact hidden @[640px]:block max-w-[156px] rounded-lg border border-transparent bg-[var(--bg-subtle)] text-scale-sm text-[var(--text-primary)] hover:border-[var(--border-strong)] focus:border-[var(--accent)] focus:outline-none cursor-pointer"
+              >
+                {templates.map((tpl) => (
+                  <option key={tpl.id} value={tpl.id}>
+                    {t.templates[tpl.id] ?? tpl.name}
+                  </option>
+                ))}
+              </select>
+            )}
 
             <button
               type="button"
               disabled={isEnhancing}
               onClick={handleRunEnhance}
-              className="cn-transition flex items-center gap-1.5 whitespace-nowrap rounded-xl bg-[var(--accent)] px-3 sm:px-3.5 py-1.5 text-scale-sm font-medium text-[var(--accent-ink)] hover:bg-[var(--accent-hover)] disabled:opacity-60 cursor-pointer"
+              className="cn-transition flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl bg-[var(--accent)] px-2.5 @[520px]:px-3.5 py-1.5 text-scale-sm font-medium text-[var(--accent-ink)] hover:bg-[var(--accent-hover)] disabled:opacity-60 cursor-pointer"
             >
               {isEnhancing ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />

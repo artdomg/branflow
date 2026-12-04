@@ -14,6 +14,7 @@ import type {
   CalendarEvent,
   CalendarStatus,
   ChatMessage,
+  CleanupTranscriptResponse,
   CreateActionItemPayload,
   CreateTicketRequest,
   ExtractActionsResponse,
@@ -32,6 +33,8 @@ import type {
   TranscriptSegment,
   UpdateActionItemPayload,
   UpdateMeetingPayload,
+  UserVoiceProfileSummary,
+  VoiceprintEnrollProgress,
   WhisperModelInfo,
 } from "../types";
 
@@ -119,12 +122,17 @@ let mockSettings: AppSettings = {
   whisperModel: "base",
   customModelPath: null,
   language: "es",
+  customVocabulary: "",
+  autoCleanupTranscript: false,
   uiLanguage: "es",
   micDeviceName: "MacBook Pro Microphone",
   captureSystemAudio: true,
   captureMicrophone: true,
   saveAudioWav: false,
   diarizationSensitivity: 0.78,
+  voiceFilterEnabled: true,
+  voiceFilterStrictness: 0.76,
+  micProximityGate: 0.0,
   llmProvider: "local_builtin",
   llmBaseUrl: "http://localhost:11434/v1",
   llmModel: "llama3.2",
@@ -501,12 +509,22 @@ let mockProviderConfigs: ProviderConfig[] = [
 let mockRecordingStatus: RecordingStatus = {
   isRecording: false,
   isPaused: false,
+  micMuted: false,
+  filteredMicCount: 0,
   meetingId: null,
   elapsedSecs: 0,
   systemAudioActive: false,
   micActive: false,
   whisperReady: true,
   warning: null,
+};
+
+let mockVoiceProfile: UserVoiceProfileSummary = {
+  enrolled: false,
+  pitchHz: 0,
+  rmsBaseline: 0,
+  sampleSecs: 0,
+  enrolledAt: null,
 };
 
 function toSummary(d: MeetingDetail): MeetingSummary {
@@ -734,6 +752,52 @@ export const api = {
     }
   },
 
+  async deleteTranscriptSegment(segmentId: string): Promise<string> {
+    if (isTauriRuntime()) {
+      return invoke("delete_transcript_segment", { segmentId });
+    }
+    for (const d of mockStore) {
+      const before = d.segments.length;
+      d.segments = d.segments.filter((s) => s.id !== segmentId);
+      if (d.segments.length !== before) return d.meeting.id;
+    }
+    return "";
+  },
+
+  async cleanupTranscript(
+    meetingId: string,
+    engineOverride?: string
+  ): Promise<CleanupTranscriptResponse> {
+    if (isTauriRuntime()) {
+      return invoke("cleanup_transcript", { meetingId, engineOverride });
+    }
+    const detail = mockStore.find((d) => d.meeting.id === meetingId);
+    if (!detail) throw new Error("Reunión no encontrada");
+    return {
+      detail: structuredClone(detail),
+      editedCount: Math.min(2, detail.segments.length),
+      deletedCount: 0,
+      engineUsed: engineOverride || mockSettings.llmProvider || "claude_cli",
+      canUndo: true,
+    };
+  },
+
+  async undoTranscriptCleanup(meetingId: string): Promise<MeetingDetail> {
+    if (isTauriRuntime()) {
+      return invoke("undo_transcript_cleanup", { meetingId });
+    }
+    const detail = mockStore.find((d) => d.meeting.id === meetingId);
+    if (!detail) throw new Error("Reunión no encontrada");
+    return structuredClone(detail);
+  },
+
+  async hasTranscriptUndoSnapshot(meetingId: string): Promise<boolean> {
+    if (isTauriRuntime()) {
+      return invoke("has_transcript_undo_snapshot", { meetingId });
+    }
+    return false;
+  },
+
   async listTemplates(): Promise<NoteTemplate[]> {
     if (isTauriRuntime()) {
       return invoke("list_templates");
@@ -887,6 +951,49 @@ export const api = {
     }
     mockRecordingStatus.isPaused = !mockRecordingStatus.isPaused;
     return structuredClone(mockRecordingStatus);
+  },
+
+  async toggleMicMute(): Promise<RecordingStatus> {
+    if (isTauriRuntime()) {
+      return invoke("toggle_mic_mute");
+    }
+    mockRecordingStatus.micMuted = !mockRecordingStatus.micMuted;
+    return structuredClone(mockRecordingStatus);
+  },
+
+  async getUserVoiceProfile(): Promise<UserVoiceProfileSummary> {
+    if (isTauriRuntime()) {
+      return invoke("get_user_voice_profile");
+    }
+    return structuredClone(mockVoiceProfile);
+  },
+
+  async enrollUserVoiceprint(): Promise<UserVoiceProfileSummary> {
+    if (isTauriRuntime()) {
+      return invoke("enroll_user_voiceprint");
+    }
+    mockVoiceProfile = {
+      enrolled: true,
+      pitchHz: 132,
+      rmsBaseline: 0.06,
+      sampleSecs: 4.8,
+      enrolledAt: new Date().toISOString(),
+    };
+    return structuredClone(mockVoiceProfile);
+  },
+
+  async clearUserVoiceProfile(): Promise<UserVoiceProfileSummary> {
+    if (isTauriRuntime()) {
+      return invoke("clear_user_voice_profile");
+    }
+    mockVoiceProfile = {
+      enrolled: false,
+      pitchHz: 0,
+      rmsBaseline: 0,
+      sampleSecs: 0,
+      enrolledAt: null,
+    };
+    return structuredClone(mockVoiceProfile);
   },
 
   async stopRecording(): Promise<RecordingStatus> {
@@ -1568,5 +1675,23 @@ export const api = {
   async onTrayToggleRecord(cb: () => void): Promise<UnlistenFn> {
     if (!isTauriRuntime()) return () => {};
     return listen("tray:toggle-record", () => cb());
+  },
+
+  async onRecordingStatusChanged(
+    cb: (status: RecordingStatus) => void
+  ): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) return () => {};
+    return listen<RecordingStatus>("recording:status-changed", (e) =>
+      cb(e.payload)
+    );
+  },
+
+  async onVoiceprintProgress(
+    cb: (p: VoiceprintEnrollProgress) => void
+  ): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) return () => {};
+    return listen<VoiceprintEnrollProgress>("voiceprint:progress", (e) =>
+      cb(e.payload)
+    );
   },
 };

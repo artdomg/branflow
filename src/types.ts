@@ -162,6 +162,14 @@ export interface ProviderTarget {
   key: string | null;
 }
 
+export interface CleanupTranscriptResponse {
+  detail: MeetingDetail;
+  editedCount: number;
+  deletedCount: number;
+  engineUsed: string;
+  canUndo: boolean;
+}
+
 export interface ExtractActionsResponse {
   actionItems: ActionItem[];
   addedCount: number;
@@ -228,12 +236,17 @@ export interface AppSettings {
   whisperModel: string;
   customModelPath: string | null;
   language: string;
+  customVocabulary: string;
+  autoCleanupTranscript: boolean;
   uiLanguage: "es" | "en" | string;
   micDeviceName: string | null;
   captureSystemAudio: boolean;
   captureMicrophone: boolean;
   saveAudioWav: boolean;
   diarizationSensitivity: number;
+  voiceFilterEnabled: boolean;
+  voiceFilterStrictness: number;
+  micProximityGate: number;
   llmProvider:
     | "local_builtin"
     | "claude_cli"
@@ -323,6 +336,22 @@ export interface WhisperModelInfo {
   localPath: string | null;
 }
 
+export interface UserVoiceProfileSummary {
+  enrolled: boolean;
+  pitchHz: number;
+  rmsBaseline: number;
+  sampleSecs: number;
+  enrolledAt: string | null;
+}
+
+export interface VoiceprintEnrollProgress {
+  elapsedSecs: number;
+  totalSecs: number;
+  level: number;
+  speechSecs: number;
+  done: boolean;
+}
+
 export interface AudioLevelsEvent {
   meetingId: string;
   micLevel: number;
@@ -331,6 +360,8 @@ export interface AudioLevelsEvent {
   activeSource: "none" | "mic" | "system" | "both" | string;
   systemTapActive: boolean;
   micActive: boolean;
+  micMuted?: boolean;
+  filteredMicCount?: number;
 }
 
 export interface ModelDownloadProgress {
@@ -345,6 +376,8 @@ export interface ModelDownloadProgress {
 export interface RecordingStatus {
   isRecording: boolean;
   isPaused: boolean;
+  micMuted?: boolean;
+  filteredMicCount?: number;
   meetingId: string | null;
   elapsedSecs: number;
   systemAudioActive: boolean;

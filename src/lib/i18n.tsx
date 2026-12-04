@@ -46,7 +46,16 @@ export const MESSAGES = {
     tabSplit: "Dividida",
     extractActionsDock: "Extraer acciones",
     postRecordingPrompt:
-      "Grabación finalizada. Analiza la transcripción para extraer action items y convertirlos en tickets.",
+      "Grabación finalizada. Elige cómo continuar con tu llamada:",
+    postRecordingTitle: "Grabación finalizada",
+    postRecordingMeta: (n: number) =>
+      `${n} ${n === 1 ? "intervención lista" : "intervenciones listas"}`,
+    postRecCleanTranscript: "Limpiar transcripción",
+    postRecCleanedDone: "Transcripción limpia",
+    postRecEnhanceNotes: "Mejorar notas",
+    postRecEnhancedDone: "Notas mejoradas",
+    postRecExtractActions: "Extraer acciones",
+    postRecExtractedDone: (n: number) => `${n} acciones`,
     dismissBanner: "Ocultar",
     actionsFilterAll: "Todas",
     actionsFilterPending: "Por revisar",
@@ -126,6 +135,38 @@ export const MESSAGES = {
     stopRecording: "Detener grabación",
     pause: "Pausar",
     resume: "Reanudar",
+    muteMicTitle: "Silenciar solo mi micrófono (⌘⇧M) — sigue grabando la llamada",
+    unmuteMicTitle: "Activar mi micrófono (⌘⇧M)",
+    micMutedShort: "Mic silenciado",
+    filteredMicTooltip: (n: number) =>
+      `${n} ${n === 1 ? "voz externa ignorada" : "voces externas ignoradas"} en la habitación`,
+    deleteSegmentTitle: "Eliminar este turno de la transcripción",
+    toastSegmentDeleted: "Turno eliminado de la transcripción.",
+    toastMicMuted: "Micrófono silenciado (el audio de la llamada sigue grabándose).",
+    toastMicUnmuted: "Micrófono reactivado.",
+    voiceFilterTitle: "Filtrar voces de la habitación («Solo mi voz»)",
+    voiceFilterBody:
+      "Graba una muestra de 6 segundos de tu voz para que el micrófono ignore a otras personas hablando en la habitación.",
+    voiceFilterEnrolled: (secs: number) =>
+      `Huella de voz activa (${secs.toFixed(1)}s calibrados)`,
+    voiceFilterNotEnrolled: "Sin huella de voz calibrada",
+    voiceFilterEnrollBtn: "Calibrar mi voz (6s)",
+    voiceFilterReenrollBtn: "Recalibrar (6s)",
+    voiceFilterClearBtn: "Borrar huella",
+    voiceFilterRecordingPrompt:
+      "Lee en voz normal cerca del micrófono: «Hola, esta es una prueba de mi voz para que BranFlow reconozca cuándo hablo yo durante mis llamadas.»",
+    voiceFilterRecordingProgress: (elapsed: number, total: number) =>
+      `Escuchando tu voz… ${elapsed.toFixed(1)}s / ${total.toFixed(0)}s`,
+    voiceFilterStrictnessLabel: "Exigencia de coincidencia con tu voz",
+    voiceFilterStrictnessRelaxed: "Más tolerante",
+    voiceFilterStrictnessStrict: "Más estricto",
+    micProximityLabel: "Filtro de cercanía del micrófono (ignora voces lejanas)",
+    micProximityOff: "Desactivado",
+    micProximityLow: "Suave",
+    micProximityMed: "Medio",
+    micProximityHigh: "Estricto",
+    toastVoiceprintSaved: "Huella de voz guardada. Las voces externas de la habitación serán ignoradas.",
+    toastVoiceprintCleared: "Huella de voz eliminada.",
     audioLevelsTitle:
       "Niveles de entrada: Micrófono (Tú) y Audio del sistema (Llamada)",
     templateAria: "Plantilla de notas",
@@ -253,6 +294,27 @@ export const MESSAGES = {
     allSpeakers: "Todos",
     importAudioTitle:
       "Importar y transcribir archivo de audio (.wav, .mp3, .m4a)",
+    cleanupTranscriptBtn: "Limpiar",
+    cleanupTranscriptTitle:
+      "Corregir errores de transcripción, términos técnicos y ruido con IA (puedes deshacer)",
+    cleaningTranscript: "Limpiando...",
+    cleanupUndoBanner: "Transcripción mejorada con IA",
+    cleanupUndoBtn: "Deshacer",
+    toastTranscriptCleaned: (edited: number, deleted: number, engine: string) =>
+      edited === 0 && deleted === 0
+        ? `Transcripción revisada (${engine}): ya estaba limpia.`
+        : `Transcripción mejorada (${engine}): ${edited} corregidos${
+            deleted > 0 ? `, ${deleted} de ruido eliminados` : ""
+          }.`,
+    toastTranscriptUndone: "Transcripción original restaurada.",
+    customVocabLabel: "Glosario / vocabulario personalizado (opcional)",
+    customVocabHelp:
+      "Nombres de personas, productos, proyectos o términos técnicos (separados por coma). Ayuda tanto a Whisper en vivo como a la limpieza con IA.",
+    customVocabPlaceholder:
+      "BranFlow, Linear, GitHub, PR, deploy, sprint, Sofía, Mateo",
+    autoCleanupTitle: "Limpiar transcripción automáticamente al detener grabación",
+    autoCleanupBody:
+      "Al finalizar una llamada, revisa y corrige errores fonéticos o ruido usando tu motor de IA activo (siempre puedes deshacer).",
     waitingAudioTitle: "Esperando audio de la llamada",
     noMatchingSegmentsTitle: "Sin fragmentos que coincidan",
     waitingAudioBody:
@@ -496,7 +558,16 @@ export const MESSAGES = {
     tabSplit: "Split",
     extractActionsDock: "Extract actions",
     postRecordingPrompt:
-      "Recording finished. Analyze the transcript to extract action items and ship tickets.",
+      "Recording finished. Choose your next steps for this call:",
+    postRecordingTitle: "Recording finished",
+    postRecordingMeta: (n: number) =>
+      `${n} ${n === 1 ? "turn ready" : "turns ready"}`,
+    postRecCleanTranscript: "Clean up transcript",
+    postRecCleanedDone: "Transcript cleaned",
+    postRecEnhanceNotes: "Enhance notes",
+    postRecEnhancedDone: "Notes enhanced",
+    postRecExtractActions: "Extract actions",
+    postRecExtractedDone: (n: number) => `${n} actions`,
     dismissBanner: "Dismiss",
     actionsFilterAll: "All",
     actionsFilterPending: "To review",
@@ -576,6 +647,38 @@ export const MESSAGES = {
     stopRecording: "Stop recording",
     pause: "Pause",
     resume: "Resume",
+    muteMicTitle: "Mute only my microphone (⌘⇧M) — call audio keeps recording",
+    unmuteMicTitle: "Unmute my microphone (⌘⇧M)",
+    micMutedShort: "Mic muted",
+    filteredMicTooltip: (n: number) =>
+      `${n} background ${n === 1 ? "voice ignored" : "voices ignored"} in the room`,
+    deleteSegmentTitle: "Delete this turn from transcript",
+    toastSegmentDeleted: "Turn removed from transcript.",
+    toastMicMuted: "Microphone muted (remote call audio keeps recording).",
+    toastMicUnmuted: "Microphone unmuted.",
+    voiceFilterTitle: "Filter background room voices (“Only my voice”)",
+    voiceFilterBody:
+      "Record a 6-second sample of your voice so the microphone automatically ignores other people speaking in the room.",
+    voiceFilterEnrolled: (secs: number) =>
+      `Voiceprint active (${secs.toFixed(1)}s enrolled)`,
+    voiceFilterNotEnrolled: "No voiceprint calibrated yet",
+    voiceFilterEnrollBtn: "Calibrate my voice (6s)",
+    voiceFilterReenrollBtn: "Recalibrate (6s)",
+    voiceFilterClearBtn: "Clear voiceprint",
+    voiceFilterRecordingPrompt:
+      "Speak normally near your mic: “Hello, this is a short sample of my voice so BranFlow knows when I am speaking during my calls.”",
+    voiceFilterRecordingProgress: (elapsed: number, total: number) =>
+      `Listening to your voice… ${elapsed.toFixed(1)}s / ${total.toFixed(0)}s`,
+    voiceFilterStrictnessLabel: "Voiceprint match strictness",
+    voiceFilterStrictnessRelaxed: "More permissive",
+    voiceFilterStrictnessStrict: "Stricter",
+    micProximityLabel: "Microphone proximity gate (ignores distant voices)",
+    micProximityOff: "Off",
+    micProximityLow: "Light",
+    micProximityMed: "Medium",
+    micProximityHigh: "Strong",
+    toastVoiceprintSaved: "Voiceprint saved. Other voices in the room will be ignored.",
+    toastVoiceprintCleared: "Voiceprint removed.",
     audioLevelsTitle: "Input levels: Microphone (You) and System Audio (Call)",
     templateAria: "Notes template",
     enhanceNotes: "Enhance notes",
@@ -700,6 +803,27 @@ export const MESSAGES = {
     filterSpeakerAria: "Filter by speaker",
     allSpeakers: "All",
     importAudioTitle: "Import and transcribe audio file (.wav, .mp3, .m4a)",
+    cleanupTranscriptBtn: "Clean up",
+    cleanupTranscriptTitle:
+      "Fix speech-to-text errors, technical terms, and noise with AI (undoable)",
+    cleaningTranscript: "Cleaning...",
+    cleanupUndoBanner: "Transcript polished with AI",
+    cleanupUndoBtn: "Undo",
+    toastTranscriptCleaned: (edited: number, deleted: number, engine: string) =>
+      edited === 0 && deleted === 0
+        ? `Transcript reviewed (${engine}): already clean.`
+        : `Transcript improved (${engine}): ${edited} fixed${
+            deleted > 0 ? `, ${deleted} noise turns removed` : ""
+          }.`,
+    toastTranscriptUndone: "Original transcript restored.",
+    customVocabLabel: "Custom glossary / vocabulary (optional)",
+    customVocabHelp:
+      "Team names, product names, or technical jargon (comma-separated). Improves both live Whisper accuracy and AI transcript cleanup.",
+    customVocabPlaceholder:
+      "BranFlow, Linear, GitHub, PR, deploy, sprint, Sofia, Mateo",
+    autoCleanupTitle: "Auto-clean transcript when recording stops",
+    autoCleanupBody:
+      "Automatically repairs phonetic errors and noise using your active AI engine after finishing a call (always undoable).",
     waitingAudioTitle: "Waiting for call audio",
     noMatchingSegmentsTitle: "No matching segments",
     waitingAudioBody:

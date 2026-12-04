@@ -1,20 +1,27 @@
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Result};
+use chrono::Utc;
 use tauri::{AppHandle, Emitter};
 
 use crate::audio::{
     AudioPacket, AudioSource, MicCapture, SystemAudioTap, TARGET_SAMPLE_RATE,
 };
 use crate::db::Database;
-use crate::diarization::{DiarizationMatch, OnlineDiarizer, SpeakerCluster, SpeechChunk, UtteranceSegmenter};
-use crate::models::{AppSettings, AudioLevelsEvent, RecordingStatus};
-use crate::transcribe::{resolve_active_model_path, SharedWhisperEngine};
+use crate::diarization::{
+    compute_active_rms, extract_voice_fingerprint, verify_speaker_voiceprint, DiarizationMatch,
+    OnlineDiarizer, SpeakerCluster, SpeechChunk, UtteranceSegmenter,
+};
+use crate::models::{
+    AppSettings, AudioLevelsEvent, RecordingStatus, UserVoiceProfile, UserVoiceProfileSummary,
+    VoiceprintEnrollProgress,
+};
+use crate::transcribe::{build_whisper_prompt, resolve_active_model_path, SharedWhisperEngine};
 
 struct WorkerJob {
     source: AudioSource,
@@ -27,6 +34,8 @@ struct ActiveSession {
     paused_accum_secs: f64,
     pause_started: Option<Instant>,
     paused_flag: Arc<AtomicBool>,
+    mic_muted_flag: Arc<AtomicBool>,
+    filtered_mic_count: Arc<AtomicU32>,
     stop_flag: Arc<AtomicBool>,
     active_language: Arc<Mutex<String>>,
     _mic_capture: Option<MicCapture>,
@@ -55,10 +64,14 @@ impl RecordingManager {
         let guard = self.active.lock().unwrap();
         if let Some(session) = guard.as_ref() {
             let is_paused = session.paused_flag.load(Ordering::Relaxed);
+            let mic_muted = session.mic_muted_flag.load(Ordering::Relaxed);
+            let filtered_mic_count = session.filtered_mic_count.load(Ordering::Relaxed);
             let elapsed = compute_elapsed(session);
             RecordingStatus {
                 is_recording: true,
                 is_paused,
+                mic_muted,
+                filtered_mic_count,
                 meeting_id: Some(session.meeting_id.clone()),
                 elapsed_secs: elapsed,
                 system_audio_active: session.system_audio_active,
@@ -70,6 +83,8 @@ impl RecordingManager {
             RecordingStatus {
                 is_recording: false,
                 is_paused: false,
+                mic_muted: false,
+                filtered_mic_count: 0,
                 meeting_id: None,
                 elapsed_secs: 0.0,
                 system_audio_active: false,
@@ -178,9 +193,11 @@ impl RecordingManager {
 
         let stop_flag = Arc::new(AtomicBool::new(false));
         let paused_flag = Arc::new(AtomicBool::new(false));
+        let mic_muted_flag = Arc::new(AtomicBool::new(false));
+        let filtered_mic_count = Arc::new(AtomicU32::new(0));
         let (job_tx, job_rx): (Sender<WorkerJob>, Receiver<WorkerJob>) = mpsc::channel();
 
-        // Worker thread: Diarization + Whisper-rs transcription + SQLite persistence + Event emission
+        // Worker thread: Voiceprint verification + Diarization + Whisper-rs transcription + SQLite persistence
         let worker_app = app.clone();
         let worker_db = db.clone();
         let worker_whisper = whisper.clone();
@@ -193,14 +210,58 @@ impl RecordingManager {
         let active_language = Arc::new(Mutex::new(effective_language));
         let worker_language = active_language.clone();
         let worker_sensitivity = settings.diarization_sensitivity;
+        let worker_voice_filter_enabled = settings.voice_filter_enabled;
+        let worker_voice_strictness = settings.voice_filter_strictness;
+        let worker_voice_profile = if worker_voice_filter_enabled {
+            db.get_user_voice_profile().ok().flatten()
+        } else {
+            None
+        };
+        let worker_filtered_count = filtered_mic_count.clone();
+        let worker_meeting_title = detail.meeting.title.clone();
+        let worker_custom_vocab = settings.custom_vocabulary.clone();
+        let initial_recent_tail: String = detail
+            .segments
+            .iter()
+            .rev()
+            .take(3)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .map(|s| s.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
         let local_speaker_id = local_user_speaker.id.clone();
 
         let worker_thread = thread::spawn(move || {
             let mut diarizer = OnlineDiarizer::new(existing_remote, worker_sensitivity);
+            let mut recent_tail = initial_recent_tail;
 
             while let Ok(job) = job_rx.recv() {
                 let start_ms = initial_offset_ms + job.chunk.start_ms;
                 let end_ms = initial_offset_ms + job.chunk.end_ms;
+
+                // Personal Voiceprint Gate ("Solo mi voz"):
+                // If enrolled & enabled, reject non-owner voices captured by the local mic
+                // (e.g. someone else talking in the room while muted on Zoom/Google Meet).
+                if matches!(job.source, AudioSource::Mic) {
+                    if let Some(ref profile) = worker_voice_profile {
+                        let check = verify_speaker_voiceprint(
+                            &job.chunk.samples,
+                            profile,
+                            worker_voice_strictness,
+                        );
+                        if !check.matched {
+                            log::debug!(
+                                "Filtered non-owner mic speech (score={:.3}, rms={:.4})",
+                                check.score,
+                                check.chunk_rms
+                            );
+                            worker_filtered_count.fetch_add(1, Ordering::Relaxed);
+                            continue;
+                        }
+                    }
+                }
 
                 // Determine speaker ID
                 let speaker_id = match job.source {
@@ -259,18 +320,30 @@ impl RecordingManager {
                     }
                 };
 
-                // Run Whisper locally if model is installed
+                // Run Whisper locally if model is installed, conditioned on meeting title + glossary + rolling context
                 let Some(ref m_path) = model_path else {
                     continue;
                 };
 
                 let current_lang = worker_language.lock().unwrap().clone();
+                let prompt = build_whisper_prompt(
+                    &worker_meeting_title,
+                    &worker_custom_vocab,
+                    &recent_tail,
+                );
+                let prompt_opt = if prompt.is_empty() {
+                    None
+                } else {
+                    Some(prompt.as_str())
+                };
+
                 match worker_whisper.transcribe_chunk(
                     m_path,
                     &job.chunk.samples,
                     &current_lang,
+                    prompt_opt,
                 ) {
-                    Ok(Some(text)) => {
+                    Ok(Some((text, confidence))) => {
                         match worker_db.insert_transcript_segment(
                             &worker_meeting_id,
                             &speaker_id,
@@ -278,9 +351,18 @@ impl RecordingManager {
                             start_ms,
                             end_ms,
                             &text,
-                            0.95,
+                            confidence,
                         ) {
                             Ok(seg) => {
+                                // Keep rolling tail concise (~220 chars) for next chunk conditioning
+                                if !recent_tail.is_empty() {
+                                    recent_tail.push(' ');
+                                }
+                                recent_tail.push_str(&text);
+                                let chars: Vec<char> = recent_tail.chars().collect();
+                                if chars.len() > 220 {
+                                    recent_tail = chars[chars.len() - 220..].iter().collect();
+                                }
                                 let _ = worker_app.emit("transcript:segment", &seg);
                             }
                             Err(e) => {
@@ -302,6 +384,9 @@ impl RecordingManager {
         let coord_meeting_id = meeting_id.clone();
         let coord_stop = stop_flag.clone();
         let coord_paused = paused_flag.clone();
+        let coord_mic_muted = mic_muted_flag.clone();
+        let coord_filtered_count = filtered_mic_count.clone();
+        let coord_proximity_gate = settings.mic_proximity_gate.clamp(0.0, 0.08);
         let coord_audio_path = audio_path.clone();
         let sys_active = system_tap.is_some();
         let mic_active = mic_capture.is_some();
@@ -312,6 +397,7 @@ impl RecordingManager {
             let mut sys_seg = UtteranceSegmenter::new();
             let mut recent_system_rms: f32 = 0.0;
             let mut recent_mic_rms: f32 = 0.0;
+            let mut was_mic_muted = false;
             let mut last_sys_peak_at = Instant::now() - Duration::from_secs(10);
             let mut last_level_emit = Instant::now();
             let session_start = Instant::now();
@@ -333,10 +419,24 @@ impl RecordingManager {
                             continue;
                         }
 
+                        let mic_muted_now = coord_mic_muted.load(Ordering::Relaxed);
+                        if mic_muted_now && !was_mic_muted {
+                            // Flush any clean phrase spoken right before muting
+                            if let Some(chunk) = mic_seg.flush() {
+                                let _ = job_tx.send(WorkerJob {
+                                    source: AudioSource::Mic,
+                                    chunk,
+                                });
+                            }
+                        }
+                        was_mic_muted = mic_muted_now;
+
                         if let Some(writer) = wav_writer.as_mut() {
-                            for &s in &pkt.samples_16k {
-                                let clamped = (s.clamp(-1.0, 1.0) * 32767.0) as i16;
-                                let _ = writer.write_sample(clamped);
+                            if !(matches!(pkt.source, AudioSource::Mic) && mic_muted_now) {
+                                for &s in &pkt.samples_16k {
+                                    let clamped = (s.clamp(-1.0, 1.0) * 32767.0) as i16;
+                                    let _ = writer.write_sample(clamped);
+                                }
                             }
                         }
 
@@ -355,6 +455,12 @@ impl RecordingManager {
                                 }
                             }
                             AudioSource::Mic => {
+                                if mic_muted_now {
+                                    recent_mic_rms = 0.0;
+                                    let _ = mic_seg.push(&pkt.samples_16k, true);
+                                    continue;
+                                }
+
                                 recent_mic_rms = recent_mic_rms * 0.55 + pkt.rms * 0.45;
 
                                 // Acoustic echo/bleed suppression:
@@ -367,7 +473,14 @@ impl RecordingManager {
                                     && recent_system_rms > 0.018
                                     && pkt.rms < recent_system_rms * 0.65;
 
-                                let chunks = mic_seg.push(&pkt.samples_16k, likely_echo_bleed);
+                                // Optional proximity noise gate to ignore distant/quiet room speech
+                                let below_proximity_gate = coord_proximity_gate > 0.001
+                                    && pkt.rms < coord_proximity_gate;
+
+                                let chunks = mic_seg.push(
+                                    &pkt.samples_16k,
+                                    likely_echo_bleed || below_proximity_gate,
+                                );
                                 for chunk in chunks {
                                     let _ = job_tx.send(WorkerJob {
                                         source: AudioSource::Mic,
@@ -388,7 +501,12 @@ impl RecordingManager {
 
                 if last_level_emit.elapsed() >= Duration::from_millis(75) {
                     last_level_emit = Instant::now();
-                    let mic_norm = (recent_mic_rms * 7.5).min(1.0);
+                    let mic_muted_now = coord_mic_muted.load(Ordering::Relaxed);
+                    let mic_norm = if mic_muted_now {
+                        0.0
+                    } else {
+                        (recent_mic_rms * 7.5).min(1.0)
+                    };
                     let sys_norm = (recent_system_rms * 7.5).min(1.0);
                     let active_source = match (mic_norm > 0.08, sys_norm > 0.08) {
                         (true, true) => "both",
@@ -407,6 +525,8 @@ impl RecordingManager {
                             active_source: active_source.to_string(),
                             system_tap_active: sys_active,
                             mic_active,
+                            mic_muted: mic_muted_now,
+                            filtered_mic_count: coord_filtered_count.load(Ordering::Relaxed),
                         },
                     );
                 }
@@ -443,6 +563,8 @@ impl RecordingManager {
             paused_accum_secs: 0.0,
             pause_started: None,
             paused_flag,
+            mic_muted_flag,
+            filtered_mic_count,
             stop_flag,
             active_language,
             _mic_capture: mic_capture,
@@ -491,6 +613,115 @@ impl RecordingManager {
             }
         }
         Ok(self.status())
+    }
+
+    pub fn toggle_mic_mute(&self) -> Result<RecordingStatus> {
+        {
+            let guard = self.active.lock().unwrap();
+            let session = guard
+                .as_ref()
+                .ok_or_else(|| anyhow!("No hay ninguna grabacion activa."))?;
+            let current = session.mic_muted_flag.load(Ordering::Relaxed);
+            session.mic_muted_flag.store(!current, Ordering::Relaxed);
+        }
+        Ok(self.status())
+    }
+
+    /// Records a 6-second microphone calibration clip and stores the user's local 52-D voiceprint.
+    pub fn enroll_voiceprint(
+        &self,
+        app: AppHandle,
+        db: Arc<Database>,
+        settings: AppSettings,
+    ) -> Result<UserVoiceProfileSummary> {
+        if self.status().is_recording {
+            return Err(anyhow!(
+                "Detén la grabación actual antes de calibrar tu huella de voz."
+            ));
+        }
+
+        let (tx, rx): (Sender<AudioPacket>, Receiver<AudioPacket>) = mpsc::channel();
+        let mic = MicCapture::start(settings.mic_device_name.as_deref(), tx)?;
+
+        let total_secs = 6.0f32;
+        let start = Instant::now();
+        let mut all_samples: Vec<f32> = Vec::with_capacity((TARGET_SAMPLE_RATE as usize) * 7);
+        let mut voiced_samples: Vec<f32> = Vec::with_capacity((TARGET_SAMPLE_RATE as usize) * 7);
+        let mut last_emit = Instant::now() - Duration::from_millis(200);
+        let mut recent_rms = 0.0f32;
+
+        while start.elapsed().as_secs_f32() < total_secs {
+            if let Ok(pkt) = rx.recv_timeout(Duration::from_millis(50)) {
+                recent_rms = recent_rms * 0.45 + pkt.rms * 0.55;
+                all_samples.extend_from_slice(&pkt.samples_16k);
+                if pkt.rms >= 0.012 {
+                    voiced_samples.extend_from_slice(&pkt.samples_16k);
+                }
+            }
+            if last_emit.elapsed() >= Duration::from_millis(90) {
+                last_emit = Instant::now();
+                let _ = app.emit(
+                    "voiceprint:progress",
+                    VoiceprintEnrollProgress {
+                        elapsed_secs: start.elapsed().as_secs_f32().min(total_secs),
+                        total_secs,
+                        level: (recent_rms * 7.5).min(1.0),
+                        speech_secs: voiced_samples.len() as f32 / TARGET_SAMPLE_RATE as f32,
+                        done: false,
+                    },
+                );
+            }
+        }
+
+        drop(mic);
+
+        let speech_secs = voiced_samples.len() as f32 / TARGET_SAMPLE_RATE as f32;
+        if speech_secs < 1.0 {
+            let _ = app.emit(
+                "voiceprint:progress",
+                VoiceprintEnrollProgress {
+                    elapsed_secs: total_secs,
+                    total_secs,
+                    level: 0.0,
+                    speech_secs,
+                    done: true,
+                },
+            );
+            return Err(anyhow!(
+                "No se detectó suficiente voz en el micrófono ({:.1}s). Habla normalmente durante la calibración e intenta de nuevo.",
+                speech_secs
+            ));
+        }
+
+        let fp = extract_voice_fingerprint(&voiced_samples);
+        if fp.embedding.iter().all(|&v| v == 0.0) {
+            return Err(anyhow!(
+                "No se pudo extraer la huella acústica. Verifica que tu micrófono esté activo."
+            ));
+        }
+        let rms_baseline = compute_active_rms(&voiced_samples);
+
+        let profile = UserVoiceProfile {
+            embedding: fp.embedding,
+            pitch_hz: fp.pitch_hz,
+            rms_baseline,
+            sample_secs: speech_secs,
+            enrolled_at: Utc::now().to_rfc3339(),
+        };
+        db.save_user_voice_profile(&profile)?;
+
+        let _ = app.emit(
+            "voiceprint:progress",
+            VoiceprintEnrollProgress {
+                elapsed_secs: total_secs,
+                total_secs,
+                level: 0.0,
+                speech_secs,
+                done: true,
+            },
+        );
+
+        db.get_user_voice_profile_summary()
     }
 
     pub fn stop(&self, db: &Database) -> Result<RecordingStatus> {

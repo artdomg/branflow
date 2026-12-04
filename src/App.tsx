@@ -28,6 +28,8 @@ import type {
   SystemDiagnostics,
   TranscriptSegment,
   UpdateActionItemPayload,
+  UserVoiceProfileSummary,
+  VoiceprintEnrollProgress,
   WhisperModelInfo,
 } from "./types";
 import { Sidebar } from "./components/Sidebar";
@@ -41,12 +43,17 @@ const DEFAULT_SETTINGS: AppSettings = {
   whisperModel: "base",
   customModelPath: null,
   language: "es",
+  customVocabulary: "",
+  autoCleanupTranscript: false,
   uiLanguage: "es",
   micDeviceName: null,
   captureSystemAudio: true,
   captureMicrophone: true,
   saveAudioWav: false,
   diarizationSensitivity: 0.78,
+  voiceFilterEnabled: true,
+  voiceFilterStrictness: 0.76,
+  micProximityGate: 0.0,
   llmProvider: "local_builtin",
   llmBaseUrl: "http://localhost:11434/v1",
   llmModel: "llama3.2",
@@ -89,6 +96,10 @@ export function App() {
   const [models, setModels] = useState<WhisperModelInfo[]>([]);
   const [diagnostics, setDiagnostics] = useState<SystemDiagnostics | null>(null);
   const [aiCliProviders, setAiCliProviders] = useState<AiCliProviderInfo[]>([]);
+  const [voiceProfile, setVoiceProfile] =
+    useState<UserVoiceProfileSummary | null>(null);
+  const [voiceprintProgress, setVoiceprintProgress] =
+    useState<VoiceprintEnrollProgress | null>(null);
   const [providers, setProviders] = useState<ProviderMetadata[]>([]);
   const [providerConfigs, setProviderConfigs] = useState<ProviderConfig[]>([]);
   const [downloadProgress, setDownloadProgress] = useState<
@@ -117,6 +128,8 @@ export function App() {
 
   const [isEnhancing, setIsEnhancing] = useState(false);
   const [isImportingAudio, setIsImportingAudio] = useState(false);
+  const [isCleaningTranscript, setIsCleaningTranscript] = useState(false);
+  const [canUndoCleanup, setCanUndoCleanup] = useState(false);
   const [isExtractingActions, setIsExtractingActions] = useState(false);
   const [saveState, setSaveState] = useState<"saved" | "saving">("saved");
   const [toast, setToast] = useState<string | null>(null);
@@ -183,9 +196,13 @@ export function App() {
   const loadMeeting = useCallback(
     async (id: string) => {
       try {
-        const d = await api.getMeetingDetail(id);
+        const [d, hasUndo] = await Promise.all([
+          api.getMeetingDetail(id),
+          api.hasTranscriptUndoSnapshot(id),
+        ]);
         setDetail(d);
         setSelectedMeetingId(id);
+        setCanUndoCleanup(hasUndo);
         setShowPostRecordingBanner(false);
         setHighlightedSegmentId(null);
         if (
@@ -221,6 +238,7 @@ export function App() {
           loadedCalStatus,
           loadedUpcoming,
           loadedAiClis,
+          loadedVoiceProfile,
           list,
           fl,
         ] = await Promise.all([
@@ -236,6 +254,7 @@ export function App() {
           api.getCalendarStatus(),
           api.listUpcomingCalendarEvents(false),
           api.listAiCliProviders(),
+          api.getUserVoiceProfile(),
           api.listMeetings("Todas", ""),
           api.listFolders(),
         ]);
@@ -253,6 +272,7 @@ export function App() {
             : firstInstalledCli ?? "local_builtin"
         );
         setAiCliProviders(loadedAiClis);
+        setVoiceProfile(loadedVoiceProfile);
         setTemplates(loadedTemplates);
         setAudioDevices(loadedDevices);
         setModels(loadedModels);
@@ -267,10 +287,14 @@ export function App() {
         setFolders(fl);
 
         if (list.length > 0) {
-          const firstDetail = await api.getMeetingDetail(list[0].id);
+          const [firstDetail, firstUndo] = await Promise.all([
+            api.getMeetingDetail(list[0].id),
+            api.hasTranscriptUndoSnapshot(list[0].id),
+          ]);
           if (mounted) {
             setDetail(firstDetail);
             setSelectedMeetingId(list[0].id);
+            setCanUndoCleanup(firstUndo);
             setViewMode(
               firstDetail.meeting.enhancedNotes.trim().length > 0 &&
                 firstDetail.meeting.status === "completed"
@@ -319,6 +343,8 @@ export function App() {
     let unlistenCalStarted: (() => void) | undefined;
     let unlistenTrayNew: (() => void) | undefined;
     let unlistenTrayToggle: (() => void) | undefined;
+    let unlistenRecChanged: (() => void) | undefined;
+    let unlistenVoiceProg: (() => void) | undefined;
 
     (async () => {
       unlistenSeg = await api.onTranscriptSegment((seg: TranscriptSegment) => {
@@ -417,6 +443,13 @@ export function App() {
           }
         }
       });
+      unlistenRecChanged = await api.onRecordingStatusChanged((st) => {
+        setRecordingStatus(st);
+      });
+
+      unlistenVoiceProg = await api.onVoiceprintProgress((p) => {
+        setVoiceprintProgress(p.done ? null : p);
+      });
     })();
 
     return () => {
@@ -428,6 +461,8 @@ export function App() {
       unlistenCalStarted?.();
       unlistenTrayNew?.();
       unlistenTrayToggle?.();
+      unlistenRecChanged?.();
+      unlistenVoiceProg?.();
     };
   }, [refreshMeetingsList, showToast]);
 
@@ -446,6 +481,11 @@ export function App() {
       } else if (e.key === ",") {
         e.preventDefault();
         openSettings("general");
+      } else if (e.shiftKey && e.key.toLowerCase() === "m") {
+        if (recordingStatus.isRecording) {
+          e.preventDefault();
+          void handleToggleMicMute();
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -608,6 +648,28 @@ export function App() {
     }
   };
 
+  const handleToggleMicMute = async () => {
+    try {
+      const st = await api.toggleMicMute();
+      setRecordingStatus(st);
+      showToast(st.micMuted ? t.toastMicMuted : t.toastMicUnmuted);
+    } catch (err) {
+      showToast(String(err));
+    }
+  };
+
+  const handleEnrollVoiceprint = async () => {
+    const summary = await api.enrollUserVoiceprint();
+    setVoiceProfile(summary);
+    showToast(t.toastVoiceprintSaved);
+  };
+
+  const handleClearVoiceprint = async () => {
+    const summary = await api.clearUserVoiceProfile();
+    setVoiceProfile(summary);
+    showToast(t.toastVoiceprintCleared);
+  };
+
   const handleStopRecording = async () => {
     try {
       const st = await api.stopRecording();
@@ -616,11 +678,11 @@ export function App() {
       if (selectedMeetingId) {
         const refreshed = await api.getMeetingDetail(selectedMeetingId);
         setDetail(refreshed);
-        if (
-          refreshed.segments.length > 0 &&
-          refreshed.actionItems.length === 0
-        ) {
+        if (refreshed.segments.length > 0) {
           setShowPostRecordingBanner(true);
+        }
+        if (settings.autoCleanupTranscript && refreshed.segments.length > 0) {
+          void handleCleanupTranscript(refreshed.meeting.id);
         }
       }
       await refreshMeetingsList();
@@ -650,6 +712,9 @@ export function App() {
       const updated = await api.pickAndImportAudio(detail.meeting.id);
       if (updated) {
         setDetail(updated);
+        if (updated.segments.length > 0) {
+          setShowPostRecordingBanner(true);
+        }
         await refreshMeetingsList();
         showToast(
           t.toastImportDone(updated.segments.length, updated.speakers.length)
@@ -701,6 +766,59 @@ export function App() {
     }
   };
 
+  const handleDeleteSegment = async (segmentId: string) => {
+    try {
+      await api.deleteTranscriptSegment(segmentId);
+      if (selectedMeetingId) {
+        const refreshed = await api.getMeetingDetail(selectedMeetingId);
+        setDetail(refreshed);
+        await refreshMeetingsList();
+      }
+      showToast(t.toastSegmentDeleted);
+    } catch (err) {
+      showToast(String(err));
+    }
+  };
+
+  const handleCleanupTranscript = async (meetingIdOverride?: string) => {
+    const targetId = meetingIdOverride ?? detail?.meeting.id;
+    if (!targetId) return;
+    setIsCleaningTranscript(true);
+    try {
+      const res = await api.cleanupTranscript(targetId, activeAiEngine);
+      if (selectedIdRef.current === targetId) {
+        setDetail(res.detail);
+        setCanUndoCleanup(res.canUndo);
+      }
+      await refreshMeetingsList();
+      const engineName =
+        aiCliProviders.find((c) => c.id === res.engineUsed)?.name ??
+        (res.engineUsed === "local_builtin"
+          ? t.aiLocalBuiltin
+          : res.engineUsed);
+      showToast(
+        t.toastTranscriptCleaned(res.editedCount, res.deletedCount, engineName)
+      );
+    } catch (err) {
+      showToast(String(err));
+    } finally {
+      setIsCleaningTranscript(false);
+    }
+  };
+
+  const handleUndoTranscriptCleanup = async () => {
+    if (!detail) return;
+    try {
+      const restored = await api.undoTranscriptCleanup(detail.meeting.id);
+      setDetail(restored);
+      setCanUndoCleanup(false);
+      await refreshMeetingsList();
+      showToast(t.toastTranscriptUndone);
+    } catch (err) {
+      showToast(String(err));
+    }
+  };
+
   const handleCiteSegment = (seg: TranscriptSegment) => {
     if (!detail) return;
     const quoteLine = `- ${seg.speakerLabel}: "${seg.text}"`;
@@ -718,7 +836,6 @@ export function App() {
   const handleExtractActions = async (engineOverride?: string) => {
     if (!detail) return;
     setIsExtractingActions(true);
-    setShowPostRecordingBanner(false);
     try {
       const resp = await api.extractActionItems(
         detail.meeting.id,
@@ -1167,17 +1284,22 @@ export function App() {
           recordingStatus={recordingStatus}
           audioLevels={audioLevels}
           isEnhancing={isEnhancing}
+          isCleaningTranscript={isCleaningTranscript}
+          canUndoCleanup={canUndoCleanup}
           isExtractingActions={isExtractingActions}
           showPostRecordingBanner={showPostRecordingBanner}
           saveState={saveState}
           drawerOpen={drawerOpen}
           onDismissPostRecordingBanner={() => setShowPostRecordingBanner(false)}
+          onCleanupTranscript={() => handleCleanupTranscript()}
+          onUndoTranscriptCleanup={handleUndoTranscriptCleanup}
           onChangeAiEngine={(eng) => void handleChangeAiEngine(eng)}
           onUpdateField={handleUpdateField}
           onOpenProjectPicker={() => setProjectPickerOpen(true)}
           onDeleteMeeting={handleDeleteMeeting}
           onStartRecording={handleStartRecording}
           onTogglePause={handleTogglePause}
+          onToggleMicMute={() => void handleToggleMicMute()}
           onStopRecording={handleStopRecording}
           onEnhanceNotes={handleEnhanceNotes}
           onExtractActions={handleExtractActions}
@@ -1204,7 +1326,7 @@ export function App() {
 
         {/* Right Collapsible Transcript, Speakers & Ask Drawer */}
         {drawerOpen && detail && (
-          <div className="fixed inset-y-0 right-0 z-30 w-[356px] max-w-[94vw] shadow-xl xl:static xl:z-auto xl:w-[356px] xl:shrink-0 xl:shadow-none">
+          <div className="fixed inset-y-0 right-0 z-30 w-[340px] max-w-[94vw] shadow-xl md:static md:z-auto md:w-[308px] lg:w-[324px] xl:w-[356px] md:shrink-0 md:shadow-none">
             <TranscriptDrawer
               detail={detail}
               isRecordingThis={
@@ -1212,15 +1334,20 @@ export function App() {
                 recordingStatus.meetingId === detail.meeting.id
               }
               isImportingAudio={isImportingAudio}
+              isCleaningTranscript={isCleaningTranscript}
+              canUndoCleanup={canUndoCleanup}
               highlightedSegmentId={highlightedSegmentId}
               onClose={() => setDrawerOpen(false)}
               onRenameSpeaker={handleRenameSpeaker}
               onMergeSpeakers={handleMergeSpeakers}
               onReassignSegment={handleReassignSegment}
               onUpdateSegmentText={handleUpdateSegmentText}
+              onDeleteSegment={handleDeleteSegment}
               onCiteSegment={handleCiteSegment}
               onCreateActionFromSegment={handleCreateActionFromSegment}
               onImportAudio={handleImportAudio}
+              onCleanupTranscript={() => handleCleanupTranscript()}
+              onUndoTranscriptCleanup={handleUndoTranscriptCleanup}
               onAskQuestion={(q, history) =>
                 api.askMeeting(detail.meeting.id, q, history)
               }
@@ -1262,6 +1389,8 @@ export function App() {
           diagnostics={diagnostics}
           calendarStatus={calendarStatus}
           aiCliProviders={aiCliProviders}
+          voiceProfile={voiceProfile}
+          voiceprintProgress={voiceprintProgress}
           providers={providers}
           providerConfigs={providerConfigs}
           onClose={() => setSettingsOpen(false)}
@@ -1274,6 +1403,8 @@ export function App() {
           onSyncCalendarNow={handleSyncCalendarNow}
           onTriggerTestPrompt={handleTriggerTestPrompt}
           onRefreshAiCliProviders={handleRefreshAiCliProviders}
+          onEnrollVoiceprint={handleEnrollVoiceprint}
+          onClearVoiceprint={handleClearVoiceprint}
         />
 
         {/* Toast Notification */}

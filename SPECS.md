@@ -8,15 +8,19 @@ Living specification of all shipped features in **BranFlow**. Keep this document
 - **Native macOS system audio + microphone capture:** Simultaneously captures system call audio (Core Audio Process Tap on macOS 14.2+) and local microphone input on separate channels, with no virtual audio drivers required.
 - **Active call detection:** Detects active audio from common conferencing apps (Zoom, Google Meet in Chrome/Arc/Safari/Brave, Microsoft Teams, Slack) and offers one-click recording from the sidebar.
 - **Audio import:** Imports local `.wav`, `.mp3`, `.m4a`, `.aac`, `.ogg`, `.flac`, and `.webm` files into any meeting for offline transcription and speaker separation.
+- **Independent microphone mute (`⌘⇧M`):** Mute only your local microphone from the floating dock or the menu bar tray while continuing to record and transcribe remote call audio.
+- **Personal voiceprint filter ("Only my voice") & proximity gate:** One-click 6-second voice calibration in **Settings → Audio & voices** verifies local mic speech against your enrolled acoustic voiceprint and optional proximity threshold to automatically reject background room voices (e.g., someone talking in the room while you are muted in Zoom/Meet).
 - **Optional WAV archival:** Disabled by default to save disk space; configurable in Settings.
 
 ## 2. Local Transcription & Speaker Diarization
-- **Local Whisper (Metal GPU):** Built-in model download manager (`Tiny`, `Base`, `Small`, `Large v3 Turbo Q5`) running offline with Apple Silicon Metal acceleration.
+- **Local Whisper (Metal GPU) with audio preprocessing & BeamSearch:** Built-in model download manager (`Tiny`, `Base`, `Small`, `Large v3 Turbo Q5`) running offline with Apple Silicon Metal acceleration. Applies DC offset removal, 80 Hz high-pass filtering, active-speech loudness normalization, silent margin padding, pause-seeking utterance segmentation (avoiding mid-word cuts), `BeamSearch` decoding, `no_speech_prob` / confidence filtering, and repetition-loop hallucination rejection.
+- **Custom glossary & rolling context:** Optional custom vocabulary (names, products, technical jargon) in **Settings → Local Whisper** conditions live Whisper decoding alongside the meeting title and recent transcript context.
+- **AI transcript post-processing with 1-click Undo:** One-click **Clean up** action in the Transcript drawer (plus optional auto-clean on recording stop) uses the active AI CLI/LLM to fix phonetic ASR errors, Spanglish/technical terms, and punctuation—or remove pure noise hallucinations—while keeping original snapshots in SQLite for instant **Undo**.
 - **Per-recording language override:** Default transcription language in Settings (`es`, `en`, `auto`, `pt`, `fr`, `de`, `it`) plus an individual language selector on every meeting (updates live even mid-recording).
 - **Two-tier speaker diarization:**
   - Physical channel separation assigns microphone audio to the local user profile with speaker bleed/echo suppression.
   - Online acoustic clustering separates remote speakers automatically.
-- **Speaker & transcript management:** Rename speakers, change colors, merge duplicate speaker profiles, reassign individual transcript turns, edit transcript text inline, filter by speaker/keyword, and insert quotes into notes.
+- **Speaker & transcript management:** Rename speakers, change colors, merge duplicate speaker profiles, reassign individual transcript turns, edit transcript text inline, delete unwanted transcript turns, filter by speaker/keyword, and insert quotes into notes.
 
 ## 3. Notes Workspace, Enhancement & Ask
 - **Four primary document views:** `My notes`, `Enhanced`, `Action Items (N)`, and `Split` (side-by-side raw + enhanced).
@@ -32,7 +36,7 @@ Living specification of all shipped features in **BranFlow**. Keep this document
   - Inline editing of multi-line title, assignee, priority (`Urgent`, `High`, `Medium`, `Low`), Markdown description, and labels.
   - Clickable transcript source quotes that open, scroll to, and highlight the exact spoken turn in the adjacent Transcript drawer.
   - Interactive **Split** (divides an item into two) and **Merge** (combines 2+ selected items).
-  - Post-recording banner prompting immediate action item extraction when a call finishes.
+  - Post-recording next-steps bar surfacing **Clean up transcript** (with Undo), **Enhance notes**, and **Extract actions** immediately when a recording or audio import finishes.
   - Per-turn quick **+ Action** button in the Transcript drawer.
 - **Bulk actions:**
   - Master **Select all** checkbox (with indeterminate state), `Shift + Click` range selection, and `Esc` to clear.

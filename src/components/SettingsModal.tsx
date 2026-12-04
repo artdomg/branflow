@@ -9,9 +9,12 @@ import {
   Download,
   ExternalLink,
   Loader2,
+  Mic,
   Plug,
   RefreshCw,
+  ShieldCheck,
   Terminal,
+  Trash2,
   X,
 } from "lucide-react";
 import { api } from "../lib/api";
@@ -27,6 +30,8 @@ import type {
   ProviderConnectionInfo,
   ProviderMetadata,
   SystemDiagnostics,
+  UserVoiceProfileSummary,
+  VoiceprintEnrollProgress,
   WhisperModelInfo,
 } from "../types";
 import { useI18n, type UiLocale } from "../lib/i18n";
@@ -49,6 +54,8 @@ interface SettingsModalProps {
   diagnostics: SystemDiagnostics | null;
   calendarStatus: CalendarStatus | null;
   aiCliProviders: AiCliProviderInfo[];
+  voiceProfile: UserVoiceProfileSummary | null;
+  voiceprintProgress: VoiceprintEnrollProgress | null;
   providers: ProviderMetadata[];
   providerConfigs: ProviderConfig[];
   onClose: () => void;
@@ -61,6 +68,8 @@ interface SettingsModalProps {
   onSyncCalendarNow: () => Promise<void>;
   onTriggerTestPrompt: () => Promise<void>;
   onRefreshAiCliProviders: (draft?: AppSettings) => Promise<void>;
+  onEnrollVoiceprint: () => Promise<void>;
+  onClearVoiceprint: () => Promise<void>;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -73,6 +82,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   diagnostics,
   calendarStatus,
   aiCliProviders,
+  voiceProfile,
+  voiceprintProgress,
   providers,
   providerConfigs,
   onClose,
@@ -85,12 +96,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onSyncCalendarNow,
   onTriggerTestPrompt,
   onRefreshAiCliProviders,
+  onEnrollVoiceprint,
+  onClearVoiceprint,
 }) => {
   const { locale, t } = useI18n();
   const [tab, setTab] = useState<SettingsTab>(initialTab);
   const [draft, setDraft] = useState<AppSettings>(settings);
   const [saving, setSaving] = useState(false);
   const [calendarBusy, setCalendarBusy] = useState(false);
+  const [enrollingVoice, setEnrollingVoice] = useState(false);
+  const [voiceEnrollError, setVoiceEnrollError] = useState<string | null>(null);
 
   // Per-CLI configuration & live verification states
   const [expandedCliId, setExpandedCliId] = useState<string | null>(null);
@@ -675,6 +690,197 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </select>
               </div>
 
+              {/* Personal Voiceprint ("Only my voice") & Room Noise Gate */}
+              <div className="space-y-3 border-t border-[var(--border)] pt-4">
+                <label className="flex items-start justify-between gap-4 cursor-pointer">
+                  <div>
+                    <div className="flex items-center gap-1.5 text-scale-body font-medium text-[var(--text-primary)]">
+                      <ShieldCheck className="h-4 w-4 shrink-0 text-[var(--accent)]" />
+                      <span>{t.voiceFilterTitle}</span>
+                    </div>
+                    <p className="mt-0.5 text-scale-sm text-[var(--text-secondary)]">
+                      {t.voiceFilterBody}
+                    </p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={draft.voiceFilterEnabled}
+                    onChange={(e) =>
+                      update("voiceFilterEnabled", e.target.checked)
+                    }
+                    className="mt-1 h-4 w-4 accent-[var(--accent)] cursor-pointer"
+                  />
+                </label>
+
+                <div className="rounded-xl border border-[var(--border)] bg-[var(--bg-canvas)] p-3.5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-scale-sm">
+                      <span
+                        className="h-2 w-2 rounded-full"
+                        style={{
+                          backgroundColor: voiceProfile?.enrolled
+                            ? "var(--accent)"
+                            : "var(--text-muted)",
+                        }}
+                      />
+                      <span
+                        className={
+                          voiceProfile?.enrolled
+                            ? "font-medium text-[var(--accent)]"
+                            : "text-[var(--text-secondary)]"
+                        }
+                      >
+                        {voiceProfile?.enrolled
+                          ? t.voiceFilterEnrolled(voiceProfile.sampleSecs)
+                          : t.voiceFilterNotEnrolled}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      {voiceProfile?.enrolled && !enrollingVoice && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setVoiceEnrollError(null);
+                            void onClearVoiceprint();
+                          }}
+                          className="cn-transition inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-scale-sm font-medium text-[var(--text-secondary)] hover:border-[var(--recording)]/40 hover:text-[var(--recording)] cursor-pointer"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          <span>{t.voiceFilterClearBtn}</span>
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        disabled={enrollingVoice}
+                        onClick={async () => {
+                          setVoiceEnrollError(null);
+                          setEnrollingVoice(true);
+                          try {
+                            await onEnrollVoiceprint();
+                          } catch (err) {
+                            setVoiceEnrollError(String(err));
+                          } finally {
+                            setEnrollingVoice(false);
+                          }
+                        }}
+                        className="cn-transition inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 py-1.5 text-scale-sm font-medium text-[var(--accent-ink)] hover:bg-[var(--accent-hover)] disabled:opacity-60 cursor-pointer"
+                      >
+                        {enrollingVoice ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Mic className="h-3.5 w-3.5" />
+                        )}
+                        <span>
+                          {voiceProfile?.enrolled
+                            ? t.voiceFilterReenrollBtn
+                            : t.voiceFilterEnrollBtn}
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {enrollingVoice && (
+                    <div className="space-y-2 rounded-lg border border-[var(--accent)]/35 bg-[var(--accent-soft)] p-3 text-scale-sm">
+                      <p className="text-[var(--text-primary)]">
+                        {t.voiceFilterRecordingPrompt}
+                      </p>
+                      <div className="flex items-center justify-between gap-3">
+                        <span className="font-medium text-[var(--accent)] tabular-nums">
+                          {t.voiceFilterRecordingProgress(
+                            voiceprintProgress?.elapsedSecs ?? 0,
+                            voiceprintProgress?.totalSecs ?? 6
+                          )}
+                        </span>
+                        <div className="h-2 w-32 overflow-hidden rounded-full bg-[var(--bg-surface)]">
+                          <div
+                            className="h-full rounded-full bg-[var(--accent)] transition-[width] duration-75"
+                            style={{
+                              width: `${Math.max(
+                                8,
+                                Math.round((voiceprintProgress?.level ?? 0) * 100)
+                              )}%`,
+                            }}
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {voiceEnrollError && (
+                    <p className="text-scale-sm text-[var(--recording)]">
+                      {voiceEnrollError}
+                    </p>
+                  )}
+
+                  {voiceProfile?.enrolled && draft.voiceFilterEnabled && (
+                    <div className="border-t border-[var(--border)] pt-2.5">
+                      <div className="flex items-center justify-between">
+                        <label className="text-scale-sm font-medium text-[var(--text-primary)]">
+                          {t.voiceFilterStrictnessLabel}
+                        </label>
+                        <span className="text-scale-sm text-[var(--text-muted)] tabular-nums">
+                          {Math.round((draft.voiceFilterStrictness ?? 0.76) * 100)}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.64}
+                        max={0.86}
+                        step={0.02}
+                        value={draft.voiceFilterStrictness ?? 0.76}
+                        onChange={(e) =>
+                          update(
+                            "voiceFilterStrictness",
+                            parseFloat(e.target.value)
+                          )
+                        }
+                        className="mt-1.5 w-full accent-[var(--accent)]"
+                      />
+                      <div className="mt-1 flex justify-between text-[0.75rem] text-[var(--text-muted)]">
+                        <span>{t.voiceFilterStrictnessRelaxed}</span>
+                        <span>{t.voiceFilterStrictnessStrict}</span>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Microphone Proximity Gate */}
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                  <label className="text-scale-sm font-medium text-[var(--text-primary)]">
+                    {t.micProximityLabel}
+                  </label>
+                  <div className="inline-flex rounded-lg bg-[var(--bg-subtle)] p-0.5 text-scale-sm">
+                    {(
+                      [
+                        [0.0, t.micProximityOff],
+                        [0.015, t.micProximityLow],
+                        [0.028, t.micProximityMed],
+                        [0.045, t.micProximityHigh],
+                      ] as [number, string][]
+                    ).map(([val, label]) => {
+                      const active =
+                        Math.abs((draft.micProximityGate ?? 0) - val) < 0.004;
+                      return (
+                        <button
+                          key={val}
+                          type="button"
+                          onClick={() => update("micProximityGate", val)}
+                          className={`cn-transition rounded-md px-2.5 py-1 font-medium cursor-pointer ${
+                            active
+                              ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-[0_1px_2px_rgba(0,0,0,0.06)]"
+                              : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+
               <div className="border-t border-[var(--border)] pt-4">
                 <div className="flex items-center justify-between">
                   <label className="text-scale-sm font-medium text-[var(--text-primary)]">
@@ -747,6 +953,43 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   ))}
                 </select>
               </div>
+
+              {/* Custom Vocabulary / Glossary (improves live Whisper + AI cleanup) */}
+              <div className="border-t border-[var(--border)] pt-4">
+                <label className="block text-scale-sm font-medium text-[var(--text-primary)]">
+                  {t.customVocabLabel}
+                </label>
+                <p className="mt-0.5 text-scale-sm text-[var(--text-secondary)]">
+                  {t.customVocabHelp}
+                </p>
+                <textarea
+                  rows={2}
+                  value={draft.customVocabulary ?? ""}
+                  onChange={(e) => update("customVocabulary", e.target.value)}
+                  placeholder={t.customVocabPlaceholder}
+                  className="mt-2 w-full resize-y rounded-lg border border-[var(--border)] bg-[var(--bg-canvas)] px-3 py-2 text-scale-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                />
+              </div>
+
+              {/* Optional Auto-Cleanup on Recording Stop */}
+              <label className="flex items-start justify-between gap-4 border-t border-[var(--border)] pt-4 cursor-pointer">
+                <div>
+                  <div className="text-scale-sm font-medium text-[var(--text-primary)]">
+                    {t.autoCleanupTitle}
+                  </div>
+                  <p className="text-scale-sm text-[var(--text-secondary)]">
+                    {t.autoCleanupBody}
+                  </p>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={Boolean(draft.autoCleanupTranscript)}
+                  onChange={(e) =>
+                    update("autoCleanupTranscript", e.target.checked)
+                  }
+                  className="mt-1 h-4 w-4 accent-[var(--accent)] cursor-pointer"
+                />
+              </label>
 
               <div className="space-y-2.5">
                 <div className="text-scale-sm font-medium text-[var(--text-primary)]">
