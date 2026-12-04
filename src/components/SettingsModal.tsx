@@ -1,20 +1,43 @@
 import React, { useEffect, useState } from "react";
-import { Check, Download, Loader2, Plug, X } from "lucide-react";
+import {
+  AlertCircle,
+  Bell,
+  Calendar,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Download,
+  ExternalLink,
+  Loader2,
+  Plug,
+  RefreshCw,
+  Terminal,
+  X,
+} from "lucide-react";
 import { api } from "../lib/api";
 import type {
+  AiCliConfig,
+  AiCliProviderInfo,
+  AiCliVerifyResult,
   AppSettings,
   AudioDeviceInfo,
+  CalendarStatus,
   ModelDownloadProgress,
   ProviderConfig,
   ProviderConnectionInfo,
   ProviderMetadata,
-  ProviderTarget,
   SystemDiagnostics,
   WhisperModelInfo,
 } from "../types";
 import { useI18n, type UiLocale } from "../lib/i18n";
 
-export type SettingsTab = "general" | "audio" | "whisper" | "ai" | "integrations";
+export type SettingsTab =
+  | "general"
+  | "calendar"
+  | "audio"
+  | "whisper"
+  | "ai"
+  | "integrations";
 
 interface SettingsModalProps {
   open: boolean;
@@ -24,6 +47,8 @@ interface SettingsModalProps {
   models: WhisperModelInfo[];
   downloadProgress: Record<string, ModelDownloadProgress>;
   diagnostics: SystemDiagnostics | null;
+  calendarStatus: CalendarStatus | null;
+  aiCliProviders: AiCliProviderInfo[];
   providers: ProviderMetadata[];
   providerConfigs: ProviderConfig[];
   onClose: () => void;
@@ -32,6 +57,10 @@ interface SettingsModalProps {
   onChangeUiLanguage: (lang: UiLocale) => Promise<void>;
   onChangeTheme: (theme: "light" | "dark") => Promise<void>;
   onDownloadModel: (modelId: string) => Promise<void>;
+  onRequestCalendarPermission: () => Promise<void>;
+  onSyncCalendarNow: () => Promise<void>;
+  onTriggerTestPrompt: () => Promise<void>;
+  onRefreshAiCliProviders: (draft?: AppSettings) => Promise<void>;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -42,6 +71,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   models,
   downloadProgress,
   diagnostics,
+  calendarStatus,
+  aiCliProviders,
   providers,
   providerConfigs,
   onClose,
@@ -50,11 +81,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onChangeUiLanguage,
   onChangeTheme,
   onDownloadModel,
+  onRequestCalendarPermission,
+  onSyncCalendarNow,
+  onTriggerTestPrompt,
+  onRefreshAiCliProviders,
 }) => {
   const { locale, t } = useI18n();
   const [tab, setTab] = useState<SettingsTab>(initialTab);
   const [draft, setDraft] = useState<AppSettings>(settings);
   const [saving, setSaving] = useState(false);
+  const [calendarBusy, setCalendarBusy] = useState(false);
+
+  // Per-CLI configuration & live verification states
+  const [expandedCliId, setExpandedCliId] = useState<string | null>(null);
+  const [verifyingCliId, setVerifyingCliId] = useState<string | null>(null);
+  const [rescanningClis, setRescanningClis] = useState(false);
+  const [cliVerifyResults, setCliVerifyResults] = useState<
+    Record<string, AiCliVerifyResult>
+  >({});
 
   // Per-provider integration drafts & live test states
   const [cfgDrafts, setCfgDrafts] = useState<Record<string, ProviderConfig>>({});
@@ -62,9 +106,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [connInfo, setConnInfo] = useState<
     Record<string, { ok?: ProviderConnectionInfo; err?: string }>
   >({});
-  const [targetsMap, setTargetsMap] = useState<Record<string, ProviderTarget[]>>(
-    {}
-  );
 
   useEffect(() => {
     if (open) {
@@ -73,14 +114,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       const map: Record<string, ProviderConfig> = {};
       for (const p of providers) {
         const existing = providerConfigs.find((c) => c.providerId === p.id);
+        const cliDef = p.transports.find((tr) => tr.id === "cli");
+        const mcpDef = p.transports.find((tr) => tr.id === "mcp");
         map[p.id] = existing
           ? structuredClone(existing)
           : {
               providerId: p.id,
               enabled: false,
-              credentials: {},
-              defaultTargetId: "",
-              defaultTargetName: "",
+              transport: p.defaultTransport,
+              cliCommand: cliDef?.defaultCommand ?? "",
+              mcpCommand: mcpDef?.defaultCommand ?? "",
               defaultLabels: [],
             };
       }
@@ -94,6 +137,61 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setDraft((prev) => ({ ...prev, [key]: val }));
   };
 
+  const getCliConfig = (cliId: string): AiCliConfig => {
+    return (
+      draft.aiCliConfigs?.[cliId] ?? {
+        command: "",
+        model: "",
+        extraArgs: "",
+      }
+    );
+  };
+
+  const updateCliConfig = (
+    cliId: string,
+    field: keyof AiCliConfig,
+    val: string
+  ) => {
+    setDraft((prev) => {
+      const current = prev.aiCliConfigs?.[cliId] ?? {
+        command: "",
+        model: "",
+        extraArgs: "",
+      };
+      return {
+        ...prev,
+        aiCliConfigs: {
+          ...(prev.aiCliConfigs ?? {}),
+          [cliId]: { ...current, [field]: val },
+        },
+      };
+    });
+  };
+
+  const handleVerifyAiCli = async (cliId: string) => {
+    setVerifyingCliId(cliId);
+    try {
+      const cfg = getCliConfig(cliId);
+      const res = await api.verifyAiCli(cliId, cfg);
+      setCliVerifyResults((prev) => ({ ...prev, [cliId]: res }));
+    } catch (err) {
+      setCliVerifyResults((prev) => ({
+        ...prev,
+        [cliId]: {
+          ok: false,
+          providerId: cliId,
+          resolvedPath: null,
+          version: null,
+          latencyMs: 0,
+          sampleReply: "",
+          error: String(err),
+        },
+      }));
+    } finally {
+      setVerifyingCliId(null);
+    }
+  };
+
   const updateProviderDraft = (
     pid: string,
     updater: (prev: ProviderConfig) => ProviderConfig
@@ -102,9 +200,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       const current = prev[pid] ?? {
         providerId: pid,
         enabled: false,
-        credentials: {},
-        defaultTargetId: "",
-        defaultTargetName: "",
+        transport: "cli",
+        cliCommand: "",
+        mcpCommand: "",
         defaultLabels: [],
       };
       return { ...prev, [pid]: updater(current) };
@@ -119,18 +217,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     try {
       const info = await api.testProviderConnection(cfg);
       setConnInfo((prev) => ({ ...prev, [pid]: { ok: info } }));
-      // Auto-enable on successful connection and load destinations (repos / teams)
       updateProviderDraft(pid, (c) => ({ ...c, enabled: true }));
-      const list = await api.listProviderTargets(pid, cfg);
-      setTargetsMap((prev) => ({ ...prev, [pid]: list }));
-      if (!cfg.defaultTargetId && list.length > 0) {
-        updateProviderDraft(pid, (c) => ({
-          ...c,
-          enabled: true,
-          defaultTargetId: list[0].id,
-          defaultTargetName: list[0].name,
-        }));
-      }
     } catch (err) {
       setConnInfo((prev) => ({ ...prev, [pid]: { err: String(err) } }));
     } finally {
@@ -181,6 +268,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             {(
               [
                 ["general", t.settingsTabGeneral],
+                ["calendar", t.settingsTabCalendar],
                 ["audio", t.settingsTabAudio],
                 ["whisper", t.settingsTabWhisper],
                 ["ai", t.settingsTabAi],
@@ -283,6 +371,241 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   placeholder={t.userNamePlaceholder}
                   className="mt-1.5 min-h-10 w-full rounded-lg border border-[var(--border)] bg-[var(--bg-canvas)] px-3 py-2 text-scale-sm text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
                 />
+              </div>
+
+              <label className="flex items-start justify-between gap-4 border-t border-[var(--border)] pt-4 cursor-pointer">
+                <div>
+                  <div className="text-scale-body font-medium text-[var(--text-primary)]">
+                    {t.closeToTrayTitle}
+                  </div>
+                  <p className="text-scale-sm text-[var(--text-secondary)]">
+                    {t.closeToTrayBody}
+                  </p>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={draft.closeToTray}
+                  onChange={(e) => update("closeToTray", e.target.checked)}
+                  className="mt-1 h-4 w-4 accent-[var(--accent)] cursor-pointer"
+                />
+              </label>
+            </>
+          )}
+
+          {tab === "calendar" && (
+            <>
+              <p className="text-scale-sm text-[var(--text-secondary)]">
+                {t.calendarIntro}
+              </p>
+
+              {/* macOS Calendar Permission & Sync Card */}
+              <div className="rounded-xl border border-[var(--border)] bg-[var(--bg-canvas)] p-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <Calendar className="h-4 w-4 shrink-0 text-[var(--accent)]" />
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 text-scale-body font-medium text-[var(--text-primary)]">
+                        <span>{t.calendarPermissionLabel}</span>
+                        <span
+                          className={`text-scale-sm font-medium ${
+                            calendarStatus?.permission === "authorized"
+                              ? "text-[var(--accent)]"
+                              : calendarStatus?.permission === "denied"
+                              ? "text-[var(--recording)]"
+                              : "text-[var(--text-muted)]"
+                          }`}
+                        >
+                          ·{" "}
+                          {calendarStatus?.permission === "authorized"
+                            ? t.calendarPermAuthorized
+                            : calendarStatus?.permission === "denied" ||
+                              calendarStatus?.permission === "restricted"
+                            ? t.calendarPermDenied
+                            : calendarStatus?.permission === "unsupported"
+                            ? t.calendarPermUnsupported
+                            : t.calendarPermNotDetermined}
+                        </span>
+                      </div>
+                      <p className="text-scale-sm text-[var(--text-secondary)]">
+                        {t.calendarUpcomingCount(
+                          calendarStatus?.upcomingCount ?? 0
+                        )}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    {calendarStatus?.permission === "authorized" ? (
+                      <button
+                        type="button"
+                        disabled={calendarBusy}
+                        onClick={async () => {
+                          setCalendarBusy(true);
+                          try {
+                            await onSyncCalendarNow();
+                          } finally {
+                            setCalendarBusy(false);
+                          }
+                        }}
+                        className="cn-transition inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg-surface)] px-3 py-1.5 text-scale-sm font-medium text-[var(--text-primary)] hover:border-[var(--accent)] cursor-pointer disabled:opacity-60"
+                      >
+                        <RefreshCw
+                          className={`h-3.5 w-3.5 ${
+                            calendarBusy ? "animate-spin" : ""
+                          }`}
+                        />
+                        <span>{t.calendarSyncNow}</span>
+                      </button>
+                    ) : calendarStatus?.permission === "denied" ||
+                      calendarStatus?.permission === "restricted" ? (
+                      <button
+                        type="button"
+                        onClick={() => void api.openCalendarPrivacySettings()}
+                        className="cn-transition inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg-surface)] px-3 py-1.5 text-scale-sm font-medium text-[var(--text-primary)] hover:border-[var(--accent)] cursor-pointer"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                        <span>{t.calendarOpenMacPrivacy}</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={calendarBusy}
+                        onClick={async () => {
+                          setCalendarBusy(true);
+                          try {
+                            await onRequestCalendarPermission();
+                          } finally {
+                            setCalendarBusy(false);
+                          }
+                        }}
+                        className="cn-transition inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 py-1.5 text-scale-sm font-medium text-[var(--accent-ink)] hover:bg-[var(--accent-hover)] cursor-pointer disabled:opacity-60"
+                      >
+                        {calendarBusy ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Calendar className="h-3.5 w-3.5" />
+                        )}
+                        <span>{t.calendarRequestPermission}</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {calendarStatus?.lastError && (
+                  <p className="mt-2 text-scale-sm text-[var(--recording)]">
+                    {calendarStatus.lastError}
+                  </p>
+                )}
+              </div>
+
+              {/* Enable Detection Toggle */}
+              <label className="flex items-start justify-between gap-4 border-t border-[var(--border)] pt-4 cursor-pointer">
+                <div>
+                  <div className="text-scale-body font-medium text-[var(--text-primary)]">
+                    {t.calendarEnableTitle}
+                  </div>
+                  <p className="text-scale-sm text-[var(--text-secondary)]">
+                    {t.calendarEnableBody}
+                  </p>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={draft.calendarEnabled}
+                  onChange={(e) => update("calendarEnabled", e.target.checked)}
+                  className="mt-1 h-4 w-4 accent-[var(--accent)] cursor-pointer"
+                />
+              </label>
+
+              {/* Lead Time & Auto-Dismiss Timeout */}
+              <div className="grid grid-cols-1 gap-4 border-t border-[var(--border)] pt-4 sm:grid-cols-2">
+                <div>
+                  <label className="block text-scale-sm font-medium text-[var(--text-primary)]">
+                    {t.calendarLeadTimeLabel}
+                  </label>
+                  <select
+                    value={draft.calendarLeadMins}
+                    onChange={(e) =>
+                      update("calendarLeadMins", Number(e.target.value))
+                    }
+                    className="cn-select-field mt-1.5 w-full rounded-lg border border-[var(--border)] bg-[var(--bg-canvas)] text-scale-sm text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none cursor-pointer"
+                  >
+                    {[0, 1, 2, 5, 10].map((m) => (
+                      <option key={m} value={m}>
+                        {t.calendarLeadOption(m)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-scale-sm font-medium text-[var(--text-primary)]">
+                    {t.calendarTimeoutLabel}
+                  </label>
+                  <select
+                    value={draft.calendarPromptTimeoutSecs}
+                    onChange={(e) =>
+                      update(
+                        "calendarPromptTimeoutSecs",
+                        Number(e.target.value)
+                      )
+                    }
+                    className="cn-select-field mt-1.5 w-full rounded-lg border border-[var(--border)] bg-[var(--bg-canvas)] text-scale-sm text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none cursor-pointer"
+                  >
+                    {[15, 30, 45, 60].map((s) => (
+                      <option key={s} value={s}>
+                        {t.calendarTimeoutOption(s)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {/* Filter Only Video/Attendee Meetings */}
+              <label className="flex items-start justify-between gap-4 border-t border-[var(--border)] pt-4 cursor-pointer">
+                <div>
+                  <div className="text-scale-body font-medium text-[var(--text-primary)]">
+                    {t.calendarOnlyMeetingsTitle}
+                  </div>
+                  <p className="text-scale-sm text-[var(--text-secondary)]">
+                    {t.calendarOnlyMeetingsBody}
+                  </p>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={draft.calendarOnlyMeetings}
+                  onChange={(e) =>
+                    update("calendarOnlyMeetings", e.target.checked)
+                  }
+                  className="mt-1 h-4 w-4 accent-[var(--accent)] cursor-pointer"
+                />
+              </label>
+
+              {/* Optional ICS URLs */}
+              <div className="border-t border-[var(--border)] pt-4">
+                <label className="block text-scale-sm font-medium text-[var(--text-primary)]">
+                  {t.calendarIcsLabel}
+                </label>
+                <p className="mt-0.5 text-scale-sm text-[var(--text-secondary)]">
+                  {t.calendarIcsHelp}
+                </p>
+                <textarea
+                  rows={2}
+                  value={draft.calendarIcsUrls}
+                  onChange={(e) => update("calendarIcsUrls", e.target.value)}
+                  placeholder={t.calendarIcsPlaceholder}
+                  className="mt-2 w-full resize-y rounded-lg border border-[var(--border)] bg-[var(--bg-canvas)] px-3 py-2 text-scale-sm text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                />
+              </div>
+
+              {/* Preview Floating Prompt Button */}
+              <div className="flex items-center justify-between gap-3 border-t border-[var(--border)] pt-4">
+                <button
+                  type="button"
+                  onClick={() => void onTriggerTestPrompt()}
+                  className="cn-transition inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg-canvas)] px-3.5 py-2 text-scale-sm font-medium text-[var(--text-primary)] hover:border-[var(--accent)] hover:text-[var(--accent)] cursor-pointer"
+                >
+                  <Bell className="h-3.5 w-3.5" />
+                  <span>{t.calendarTestPrompt}</span>
+                </button>
               </div>
             </>
           )}
@@ -505,12 +828,275 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           )}
 
           {tab === "ai" && (
-            <div className="space-y-4">
-              <div>
-                <div className="text-scale-sm font-medium text-[var(--text-primary)]">
-                  {t.aiEngineLabel}
+            <div className="space-y-5">
+              {/* Local AI CLIs section (Claude Code, Codex, Antigravity agy, OpenCode, Gemini CLI) */}
+              <div className="space-y-3">
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-scale-body font-medium text-[var(--text-primary)]">
+                      {t.aiCliSectionTitle}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={rescanningClis}
+                      onClick={async () => {
+                        setRescanningClis(true);
+                        try {
+                          await onRefreshAiCliProviders(draft);
+                        } finally {
+                          setRescanningClis(false);
+                        }
+                      }}
+                      className="cn-transition inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg-canvas)] px-2.5 py-1 text-scale-sm font-medium text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--text-primary)] cursor-pointer disabled:opacity-60"
+                    >
+                      <RefreshCw
+                        className={`h-3.5 w-3.5 ${
+                          rescanningClis ? "animate-spin" : ""
+                        }`}
+                      />
+                      <span>{t.aiCliRefreshList}</span>
+                    </button>
+                  </div>
+                  <p className="text-scale-sm text-[var(--text-secondary)]">
+                    {t.aiCliSectionHelp}
+                  </p>
                 </div>
-                <div className="mt-2 inline-flex rounded-lg bg-[var(--bg-subtle)] p-0.5 text-scale-sm">
+
+                <div className="divide-y divide-[var(--border)] rounded-xl border border-[var(--border)] bg-[var(--bg-canvas)]">
+                  {aiCliProviders.map((cli) => {
+                    const isActive = draft.llmProvider === cli.id;
+                    const isExpanded = expandedCliId === cli.id;
+                    const isVerifying = verifyingCliId === cli.id;
+                    const cfg = getCliConfig(cli.id);
+                    const verifyRes = cliVerifyResults[cli.id];
+                    const hasCustomCfg = Boolean(
+                      cfg.command.trim() ||
+                        cfg.model.trim() ||
+                        cfg.extraArgs.trim()
+                    );
+
+                    return (
+                      <div key={cli.id} className="p-3.5 space-y-2.5">
+                        <div className="flex flex-wrap items-start justify-between gap-3">
+                          <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                            <button
+                              type="button"
+                              onClick={() => update("llmProvider", cli.id)}
+                              aria-label={cli.name}
+                              className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border cursor-pointer"
+                              style={{
+                                borderColor: isActive
+                                  ? "var(--accent)"
+                                  : "var(--border-strong)",
+                              }}
+                            >
+                              {isActive && (
+                                <span className="h-2 w-2 rounded-full bg-[var(--accent)]" />
+                              )}
+                            </button>
+
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="text-scale-sm font-semibold text-[var(--text-primary)]">
+                                  {cli.name}
+                                </span>
+                                <code className="rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[0.75rem] text-[var(--text-secondary)]">
+                                  {cfg.command.trim() || cli.defaultBinary}
+                                </code>
+                                <span
+                                  className={`inline-flex items-center gap-1 text-[0.75rem] font-medium ${
+                                    cli.installed
+                                      ? "text-[var(--accent)]"
+                                      : "text-[var(--text-muted)]"
+                                  }`}
+                                >
+                                  <span
+                                    className="h-1.5 w-1.5 rounded-full"
+                                    style={{
+                                      backgroundColor: cli.installed
+                                        ? "var(--accent)"
+                                        : "var(--text-muted)",
+                                    }}
+                                  />
+                                  {cli.installed
+                                    ? cli.version || t.aiCliDetected
+                                    : t.aiCliNotFound}
+                                </span>
+                                {isActive && (
+                                  <span className="rounded-md bg-[var(--accent-soft)] px-1.5 py-0.5 text-[0.75rem] font-medium text-[var(--accent)]">
+                                    {t.aiCliActiveBadge}
+                                  </span>
+                                )}
+                              </div>
+                              <p className="mt-0.5 text-scale-sm text-[var(--text-secondary)]">
+                                {locale === "en"
+                                  ? cli.descriptionEn
+                                  : cli.descriptionEs}
+                              </p>
+                              {cli.resolvedPath && (
+                                <p className="mt-0.5 truncate font-mono text-[0.72rem] text-[var(--text-muted)]">
+                                  {cli.resolvedPath}
+                                </p>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            {!isActive && (
+                              <button
+                                type="button"
+                                onClick={() => update("llmProvider", cli.id)}
+                                className="cn-transition rounded-lg border border-[var(--border)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-scale-sm font-medium text-[var(--text-primary)] hover:border-[var(--accent)] hover:text-[var(--accent)] cursor-pointer"
+                              >
+                                {t.aiCliUseEngine}
+                              </button>
+                            )}
+
+                            <button
+                              type="button"
+                              disabled={isVerifying}
+                              onClick={() => void handleVerifyAiCli(cli.id)}
+                              className="cn-transition inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-scale-sm font-medium text-[var(--text-primary)] hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:opacity-60 cursor-pointer"
+                            >
+                              {isVerifying ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <Terminal className="h-3.5 w-3.5" />
+                              )}
+                              <span>
+                                {isVerifying
+                                  ? t.aiCliVerifying
+                                  : t.aiCliVerify}
+                              </span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedCliId((prev) =>
+                                  prev === cli.id ? null : cli.id
+                                )
+                              }
+                              className={`cn-transition inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-scale-sm font-medium cursor-pointer ${
+                                isExpanded || hasCustomCfg
+                                  ? "text-[var(--accent)] hover:bg-[var(--accent-soft)]"
+                                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+                              }`}
+                            >
+                              <span>
+                                {isExpanded
+                                  ? t.aiCliHideConfig
+                                  : t.aiCliConfigure}
+                              </span>
+                              {isExpanded ? (
+                                <ChevronUp className="h-3.5 w-3.5" />
+                              ) : (
+                                <ChevronDown className="h-3.5 w-3.5" />
+                              )}
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* Live verification result banner */}
+                        {verifyRes && (
+                          <div
+                            className={`flex items-start gap-2 rounded-lg px-3 py-2 text-scale-sm ${
+                              verifyRes.ok
+                                ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                                : "bg-[var(--recording-soft)] text-[var(--recording)]"
+                            }`}
+                          >
+                            {verifyRes.ok ? (
+                              <Check className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                            ) : (
+                              <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                            )}
+                            <span className="min-w-0 break-words">
+                              {verifyRes.ok
+                                ? t.aiCliVerifyOk(
+                                    verifyRes.latencyMs,
+                                    verifyRes.sampleReply || "OK"
+                                  )
+                                : verifyRes.error}
+                            </span>
+                          </div>
+                        )}
+
+                        {/* Expandable per-CLI Configuration */}
+                        {isExpanded && (
+                          <div className="grid grid-cols-1 gap-3 rounded-lg border border-[var(--border)] bg-[var(--bg-surface)] p-3 sm:grid-cols-3">
+                            <div>
+                              <label className="block text-[0.75rem] font-medium text-[var(--text-secondary)]">
+                                {t.aiCliBinaryLabel}
+                              </label>
+                              <input
+                                type="text"
+                                value={cfg.command}
+                                onChange={(e) =>
+                                  updateCliConfig(
+                                    cli.id,
+                                    "command",
+                                    e.target.value
+                                  )
+                                }
+                                placeholder={
+                                  cli.resolvedPath || cli.defaultBinary
+                                }
+                                className="mt-1 min-h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--bg-canvas)] px-2.5 py-1.5 font-mono text-[0.78rem] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                              />
+                            </div>
+
+                            <div>
+                              <label className="block text-[0.75rem] font-medium text-[var(--text-secondary)]">
+                                {t.aiCliModelLabel}
+                              </label>
+                              <input
+                                type="text"
+                                value={cfg.model}
+                                onChange={(e) =>
+                                  updateCliConfig(
+                                    cli.id,
+                                    "model",
+                                    e.target.value
+                                  )
+                                }
+                                placeholder={cli.modelPlaceholder}
+                                className="mt-1 min-h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-scale-sm text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                              />
+                            </div>
+
+                            <div>
+                              <label className="block text-[0.75rem] font-medium text-[var(--text-secondary)]">
+                                {t.aiCliExtraArgsLabel}
+                              </label>
+                              <input
+                                type="text"
+                                value={cfg.extraArgs}
+                                onChange={(e) =>
+                                  updateCliConfig(
+                                    cli.id,
+                                    "extraArgs",
+                                    e.target.value
+                                  )
+                                }
+                                placeholder={cli.extraArgsPlaceholder || "--flag"}
+                                className="mt-1 min-h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--bg-canvas)] px-2.5 py-1.5 font-mono text-[0.78rem] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                              />
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Other Engines: Built-in Local, Ollama, Compatible API */}
+              <div className="border-t border-[var(--border)] pt-4 space-y-3">
+                <div className="text-scale-sm font-medium text-[var(--text-primary)]">
+                  {t.aiOtherEnginesTitle}
+                </div>
+                <div className="inline-flex flex-wrap rounded-lg bg-[var(--bg-subtle)] p-0.5 text-scale-sm">
                   {(
                     [
                       ["local_builtin", t.aiLocalBuiltin],
@@ -532,57 +1118,61 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </button>
                   ))}
                 </div>
-                <p className="mt-2 text-scale-sm text-[var(--text-secondary)]">
+                <p className="text-scale-sm text-[var(--text-secondary)]">
                   {draft.llmProvider === "local_builtin"
                     ? t.aiLocalBuiltinDesc
-                    : t.aiExternalDesc}
+                    : draft.llmProvider === "ollama" ||
+                      draft.llmProvider === "openai_compatible"
+                    ? t.aiExternalDesc
+                    : t.aiCliDesc}
                 </p>
-              </div>
 
-              {draft.llmProvider !== "local_builtin" && (
-                <div className="space-y-3 border-t border-[var(--border)] pt-4">
-                  <div>
-                    <label className="block text-scale-sm font-medium text-[var(--text-primary)]">
-                      {t.baseUrlLabel}
-                    </label>
-                    <input
-                      type="text"
-                      value={draft.llmBaseUrl}
-                      onChange={(e) => update("llmBaseUrl", e.target.value)}
-                      placeholder="http://localhost:11434/v1"
-                      className="mt-1.5 min-h-10 w-full rounded-lg border border-[var(--border)] bg-[var(--bg-canvas)] px-3 py-2 text-scale-sm text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-scale-sm font-medium text-[var(--text-primary)]">
-                      {t.modelLabel}
-                    </label>
-                    <input
-                      type="text"
-                      value={draft.llmModel}
-                      onChange={(e) => update("llmModel", e.target.value)}
-                      placeholder="llama3.2"
-                      className="mt-1.5 min-h-10 w-full rounded-lg border border-[var(--border)] bg-[var(--bg-canvas)] px-3 py-2 text-scale-sm text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
-                    />
-                  </div>
-
-                  {draft.llmProvider === "openai_compatible" && (
+                {(draft.llmProvider === "ollama" ||
+                  draft.llmProvider === "openai_compatible") && (
+                  <div className="space-y-3 pt-2">
                     <div>
                       <label className="block text-scale-sm font-medium text-[var(--text-primary)]">
-                        {t.apiKeyLabel}
+                        {t.baseUrlLabel}
                       </label>
                       <input
-                        type="password"
-                        value={draft.llmApiKey}
-                        onChange={(e) => update("llmApiKey", e.target.value)}
-                        placeholder="sk-..."
+                        type="text"
+                        value={draft.llmBaseUrl}
+                        onChange={(e) => update("llmBaseUrl", e.target.value)}
+                        placeholder="http://localhost:11434/v1"
                         className="mt-1.5 min-h-10 w-full rounded-lg border border-[var(--border)] bg-[var(--bg-canvas)] px-3 py-2 text-scale-sm text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
                       />
                     </div>
-                  )}
-                </div>
-              )}
+
+                    <div>
+                      <label className="block text-scale-sm font-medium text-[var(--text-primary)]">
+                        {t.modelLabel}
+                      </label>
+                      <input
+                        type="text"
+                        value={draft.llmModel}
+                        onChange={(e) => update("llmModel", e.target.value)}
+                        placeholder="llama3.2"
+                        className="mt-1.5 min-h-10 w-full rounded-lg border border-[var(--border)] bg-[var(--bg-canvas)] px-3 py-2 text-scale-sm text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                      />
+                    </div>
+
+                    {draft.llmProvider === "openai_compatible" && (
+                      <div>
+                        <label className="block text-scale-sm font-medium text-[var(--text-primary)]">
+                          {t.apiKeyLabel}
+                        </label>
+                        <input
+                          type="password"
+                          value={draft.llmApiKey}
+                          onChange={(e) => update("llmApiKey", e.target.value)}
+                          placeholder="sk-..."
+                          className="mt-1.5 min-h-10 w-full rounded-lg border border-[var(--border)] bg-[var(--bg-canvas)] px-3 py-2 text-scale-sm text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
             </div>
           )}
 
@@ -597,21 +1187,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   const cfg = cfgDrafts[provider.id] ?? {
                     providerId: provider.id,
                     enabled: false,
-                    credentials: {},
-                    defaultTargetId: "",
-                    defaultTargetName: "",
+                    transport: provider.defaultTransport,
+                    cliCommand: "",
+                    mcpCommand: "",
                     defaultLabels: [],
                   };
                   const status = connInfo[provider.id];
-                  const loadedTargets = targetsMap[provider.id] ?? [];
-                  const targetLabel =
-                    locale === "en"
-                      ? provider.targetLabelEn
-                      : provider.targetLabelEs;
+                  const activeTransport =
+                    provider.transports.find((tr) => tr.id === cfg.transport) ??
+                    provider.transports[0];
                   const description =
                     locale === "en"
                       ? provider.descriptionEn
                       : provider.descriptionEs;
+                  const isMcp = activeTransport?.id === "mcp";
 
                   return (
                     <section
@@ -644,37 +1233,75 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         </label>
                       </div>
 
-                      {/* Schema-driven fields for any provider */}
-                      <div className="space-y-3">
-                        {provider.fields.map((field) => (
-                          <div key={field.key}>
-                            <label className="block text-scale-sm font-medium text-[var(--text-primary)]">
-                              {locale === "en" ? field.labelEn : field.labelEs}
-                            </label>
-                            <input
-                              type={field.secret ? "password" : "text"}
-                              value={cfg.credentials[field.key] ?? ""}
-                              onChange={(e) =>
-                                updateProviderDraft(provider.id, (c) => ({
-                                  ...c,
-                                  credentials: {
-                                    ...c.credentials,
-                                    [field.key]: e.target.value,
-                                  },
-                                }))
-                              }
-                              placeholder={field.placeholder}
-                              className="mt-1 min-h-10 w-full rounded-lg border border-[var(--border)] bg-[var(--bg-surface)] px-3 py-2 text-scale-sm text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
-                            />
-                            <p className="mt-1 text-scale-sm text-[var(--text-muted)]">
-                              {locale === "en" ? field.helpEn : field.helpEs}
-                            </p>
-                          </div>
-                        ))}
+                      {/* Connection mode selector: CLI vs MCP (no access tokens!) */}
+                      <div>
+                        <div className="text-scale-sm font-medium text-[var(--text-primary)]">
+                          {t.integrationsTransportLabel}
+                        </div>
+                        <div className="mt-1.5 inline-flex flex-wrap rounded-lg bg-[var(--bg-subtle)] p-0.5 text-scale-sm">
+                          {provider.transports.map((tr) => {
+                            const selected = tr.id === activeTransport?.id;
+                            return (
+                              <button
+                                key={tr.id}
+                                type="button"
+                                onClick={() =>
+                                  updateProviderDraft(provider.id, (c) => ({
+                                    ...c,
+                                    transport: tr.id,
+                                  }))
+                                }
+                                className={`cn-transition rounded-md px-3 py-1 font-medium cursor-pointer ${
+                                  selected
+                                    ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-[0_1px_2px_rgba(0,0,0,0.06)]"
+                                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                                }`}
+                              >
+                                {locale === "en" ? tr.labelEn : tr.labelEs}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        {activeTransport && (
+                          <p className="mt-1.5 text-scale-sm text-[var(--text-secondary)]">
+                            {locale === "en"
+                              ? activeTransport.descriptionEn
+                              : activeTransport.descriptionEs}
+                          </p>
+                        )}
                       </div>
 
-                      {/* Test connection + live target list */}
-                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      {/* Command or MCP URL */}
+                      {activeTransport && (
+                        <div>
+                          <label className="block text-scale-sm font-medium text-[var(--text-primary)]">
+                            {locale === "en"
+                              ? activeTransport.commandLabelEn
+                              : activeTransport.commandLabelEs}
+                          </label>
+                          <input
+                            type="text"
+                            value={isMcp ? cfg.mcpCommand : cfg.cliCommand}
+                            onChange={(e) =>
+                              updateProviderDraft(provider.id, (c) =>
+                                isMcp
+                                  ? { ...c, mcpCommand: e.target.value }
+                                  : { ...c, cliCommand: e.target.value }
+                              )
+                            }
+                            placeholder={activeTransport.defaultCommand}
+                            className="mt-1 min-h-10 w-full rounded-lg border border-[var(--border)] bg-[var(--bg-surface)] px-3 py-2 text-scale-sm text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                          />
+                          <p className="mt-1 text-scale-sm text-[var(--text-muted)]">
+                            {locale === "en"
+                              ? activeTransport.detectedHintEn
+                              : activeTransport.detectedHintEs}
+                          </p>
+                        </div>
+                      )}
+
+                      {/* Test connection + live account info */}
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
                         <button
                           type="button"
                           disabled={testingId === provider.id}
@@ -712,77 +1339,28 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         </p>
                       )}
 
-                      {/* Default target (repo / team) & default labels */}
-                      <div className="grid grid-cols-1 gap-3 border-t border-[var(--border)] pt-3 sm:grid-cols-2">
-                        <div>
+                      {provider.supportsLabels && (
+                        <div className="border-t border-[var(--border)] pt-3">
                           <label className="block text-scale-sm font-medium text-[var(--text-primary)]">
-                            {targetLabel}
+                            {t.integrationsDefaultLabels}
                           </label>
-                          {loadedTargets.length > 0 ? (
-                            <select
-                              value={cfg.defaultTargetId}
-                              onChange={(e) => {
-                                const chosen = loadedTargets.find(
-                                  (tg) => tg.id === e.target.value
-                                );
-                                updateProviderDraft(provider.id, (c) => ({
-                                  ...c,
-                                  defaultTargetId: e.target.value,
-                                  defaultTargetName:
-                                    chosen?.name ?? e.target.value,
-                                }));
-                              }}
-                              className="cn-select-field mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--bg-surface)] text-scale-sm text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none cursor-pointer"
-                            >
-                              <option value="">
-                                {t.integrationsSelectTarget}
-                              </option>
-                              {loadedTargets.map((tg) => (
-                                <option key={tg.id} value={tg.id}>
-                                  {tg.name}
-                                </option>
-                              ))}
-                            </select>
-                          ) : (
-                            <input
-                              type="text"
-                              value={cfg.defaultTargetId}
-                              onChange={(e) =>
-                                updateProviderDraft(provider.id, (c) => ({
-                                  ...c,
-                                  defaultTargetId: e.target.value,
-                                  defaultTargetName: e.target.value,
-                                }))
-                              }
-                              placeholder={provider.targetPlaceholder}
-                              className="mt-1 min-h-10 w-full rounded-lg border border-[var(--border)] bg-[var(--bg-surface)] px-3 py-2 text-scale-sm text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
-                            />
-                          )}
+                          <input
+                            type="text"
+                            value={cfg.defaultLabels.join(", ")}
+                            onChange={(e) =>
+                              updateProviderDraft(provider.id, (c) => ({
+                                ...c,
+                                defaultLabels: e.target.value
+                                  .split(",")
+                                  .map((s) => s.trim())
+                                  .filter(Boolean),
+                              }))
+                            }
+                            placeholder={t.integrationsDefaultLabelsPlaceholder}
+                            className="mt-1 min-h-10 w-full rounded-lg border border-[var(--border)] bg-[var(--bg-surface)] px-3 py-2 text-scale-sm text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                          />
                         </div>
-
-                        {provider.supportsLabels && (
-                          <div>
-                            <label className="block text-scale-sm font-medium text-[var(--text-primary)]">
-                              {t.integrationsDefaultLabels}
-                            </label>
-                            <input
-                              type="text"
-                              value={cfg.defaultLabels.join(", ")}
-                              onChange={(e) =>
-                                updateProviderDraft(provider.id, (c) => ({
-                                  ...c,
-                                  defaultLabels: e.target.value
-                                    .split(",")
-                                    .map((s) => s.trim())
-                                    .filter(Boolean),
-                                }))
-                              }
-                              placeholder={t.integrationsDefaultLabelsPlaceholder}
-                              className="mt-1 min-h-10 w-full rounded-lg border border-[var(--border)] bg-[var(--bg-surface)] px-3 py-2 text-scale-sm text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
-                            />
-                          </div>
-                        )}
-                      </div>
+                      )}
                     </section>
                   );
                 })}

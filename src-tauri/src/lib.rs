@@ -1,5 +1,7 @@
 mod actions;
+mod ai_runner;
 mod audio;
+mod calendar;
 mod db;
 mod diarization;
 mod enhance;
@@ -7,13 +9,17 @@ mod integrations;
 mod models;
 mod recording;
 mod transcribe;
+mod tray;
 
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use tauri::{AppHandle, Emitter, Manager, State};
+use chrono::{Duration, Utc};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
 
+use crate::calendar::CalendarManager;
 use crate::db::Database;
 use crate::diarization::{split_audio_into_utterances, DiarizationMatch, OnlineDiarizer, SpeakerCluster};
 use crate::integrations::{
@@ -21,9 +27,11 @@ use crate::integrations::{
     TicketDraft,
 };
 use crate::models::{
-    ActionItem, ActiveCallApp, AppSettings, AudioDeviceInfo, ChatMessage, CreateActionItemPayload,
-    CreateTicketRequest, Meeting, MeetingDetail, MeetingSummary, NoteTemplate, RecordingStatus,
-    UpdateActionItemPayload, UpdateMeetingPayload, WhisperModelInfo,
+    ActionItem, ActiveCallApp, AiCliConfig, AiCliProviderInfo, AiCliVerifyResult, AppSettings,
+    AudioDeviceInfo, BulkUpdateActionItemsPayload, CalendarEvent, CalendarStatus, ChatMessage,
+    CreateActionItemPayload, CreateTicketRequest, ExtractActionsResponse, Meeting, MeetingDetail,
+    MeetingPromptPayload, MeetingSummary, NoteTemplate, RecordingStatus, UpdateActionItemPayload,
+    UpdateMeetingPayload, WhisperModelInfo,
 };
 use crate::recording::RecordingManager;
 use crate::transcribe::{
@@ -36,6 +44,8 @@ pub struct AppState {
     pub recorder: Arc<RecordingManager>,
     pub whisper: SharedWhisperEngine,
     pub providers: Arc<ProviderRegistry>,
+    pub calendar: Arc<CalendarManager>,
+    pub should_quit: AtomicBool,
     pub models_dir: PathBuf,
     pub recordings_dir: PathBuf,
     pub db_path: PathBuf,
@@ -185,11 +195,16 @@ fn get_settings(state: State<'_, AppState>) -> Result<AppSettings, String> {
 }
 
 #[tauri::command]
-fn save_settings(state: State<'_, AppState>, settings: AppSettings) -> Result<AppSettings, String> {
+fn save_settings(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    settings: AppSettings,
+) -> Result<AppSettings, String> {
     state
         .db
         .save_settings(&settings)
         .map_err(|e| e.to_string())?;
+    tray::refresh_tray_menu(&app);
     Ok(settings)
 }
 
@@ -213,7 +228,9 @@ fn get_system_diagnostics(state: State<'_, AppState>) -> serde_json::Value {
         "micPermission": audio::mic_permission_status(),
         "dbPath": state.db_path.to_string_lossy(),
         "modelsDir": state.models_dir.to_string_lossy(),
-        "whisperReady": model_ready
+        "whisperReady": model_ready,
+        "claudeCliAvailable": ai_runner::has_claude_cli(),
+        "codexCliAvailable": ai_runner::has_codex_cli()
     })
 }
 
@@ -246,10 +263,10 @@ fn start_recording(
     target_process_object_id: Option<u32>,
 ) -> Result<RecordingStatus, String> {
     let settings = state.db.get_settings().unwrap_or_default();
-    state
+    let status = state
         .recorder
         .start(
-            app,
+            app.clone(),
             state.db.clone(),
             state.whisper.clone(),
             state.models_dir.clone(),
@@ -258,7 +275,9 @@ fn start_recording(
             target_process_object_id.unwrap_or(0),
             settings,
         )
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    tray::refresh_tray_menu(&app);
+    Ok(status)
 }
 
 #[tauri::command]
@@ -267,8 +286,10 @@ fn toggle_pause_recording(state: State<'_, AppState>) -> Result<RecordingStatus,
 }
 
 #[tauri::command]
-fn stop_recording(state: State<'_, AppState>) -> Result<RecordingStatus, String> {
-    state.recorder.stop(&state.db).map_err(|e| e.to_string())
+fn stop_recording(app: AppHandle, state: State<'_, AppState>) -> Result<RecordingStatus, String> {
+    let status = state.recorder.stop(&state.db).map_err(|e| e.to_string())?;
+    tray::refresh_tray_menu(&app);
+    Ok(status)
 }
 
 #[tauri::command]
@@ -414,6 +435,9 @@ async fn enhance_notes(
             platform: None,
             folder: None,
             language: None,
+            project_provider: None,
+            project_target_id: None,
+            project_target_name: None,
             template_id: Some(template_id),
         })
         .map_err(|e| e.to_string())
@@ -456,27 +480,63 @@ fn export_meeting_markdown(
 async fn extract_action_items(
     state: State<'_, AppState>,
     meeting_id: String,
-) -> Result<Vec<ActionItem>, String> {
+    engine_override: Option<String>,
+) -> Result<ExtractActionsResponse, String> {
     let detail = state
         .db
         .get_meeting_detail(&meeting_id)
         .map_err(|e| e.to_string())?;
-    let settings = state.db.get_settings().map_err(|e| e.to_string())?;
+    let mut settings = state.db.get_settings().map_err(|e| e.to_string())?;
+    if let Some(eng) = engine_override.filter(|s| !s.trim().is_empty()) {
+        settings.llm_provider = eng;
+    }
 
-    let extracted = actions::extract_action_items(&detail, &settings)
+    let outcome = actions::extract_action_items(&detail, &settings)
         .await
         .map_err(|e| e.to_string())?;
 
-    for payload in extracted {
+    let mut added_count = 0usize;
+    for payload in outcome.candidates {
         state
             .db
             .create_action_item(payload)
             .map_err(|e| e.to_string())?;
+        added_count += 1;
     }
 
-    state
+    let action_items = state
         .db
         .list_action_items(&meeting_id)
+        .map_err(|e| e.to_string())?;
+
+    Ok(ExtractActionsResponse {
+        action_items,
+        added_count,
+        engine_used: outcome.engine_used,
+        fallback_notice: outcome.fallback_notice,
+    })
+}
+
+#[tauri::command]
+fn split_action_item(
+    state: State<'_, AppState>,
+    action_item_id: String,
+) -> Result<Vec<ActionItem>, String> {
+    let settings = state.db.get_settings().unwrap_or_default();
+    state
+        .db
+        .split_action_item(&action_item_id, &settings.ui_language)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn merge_action_items(
+    state: State<'_, AppState>,
+    action_item_ids: Vec<String>,
+) -> Result<Vec<ActionItem>, String> {
+    state
+        .db
+        .merge_action_items(&action_item_ids)
         .map_err(|e| e.to_string())
 }
 
@@ -514,13 +574,55 @@ fn delete_action_item(
 }
 
 #[tauri::command]
+fn bulk_update_action_items(
+    state: State<'_, AppState>,
+    payload: BulkUpdateActionItemsPayload,
+) -> Result<Vec<ActionItem>, String> {
+    state
+        .db
+        .bulk_update_action_items(payload)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn bulk_delete_action_items(
+    state: State<'_, AppState>,
+    meeting_id: String,
+    action_item_ids: Vec<String>,
+) -> Result<Vec<ActionItem>, String> {
+    state
+        .db
+        .bulk_delete_action_items(&meeting_id, &action_item_ids)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn list_ticket_providers(state: State<'_, AppState>) -> Vec<ProviderMetadata> {
     state.providers.list_metadata()
 }
 
 #[tauri::command]
 fn list_provider_configs(state: State<'_, AppState>) -> Result<Vec<ProviderConfig>, String> {
-    state.db.list_provider_configs().map_err(|e| e.to_string())
+    let saved = state.db.list_provider_configs().map_err(|e| e.to_string())?;
+    let mut merged = Vec::new();
+    for def in state.providers.default_configs() {
+        if let Some(existing) = saved.iter().find(|c| c.provider_id == def.provider_id) {
+            let mut c = existing.clone();
+            if c.transport.trim().is_empty() {
+                c.transport = def.transport;
+            }
+            if c.cli_command.trim().is_empty() {
+                c.cli_command = def.cli_command;
+            }
+            if c.mcp_command.trim().is_empty() {
+                c.mcp_command = def.mcp_command;
+            }
+            merged.push(c);
+        } else {
+            merged.push(def);
+        }
+    }
+    Ok(merged)
 }
 
 #[tauri::command]
@@ -561,10 +663,7 @@ async fn list_provider_targets(
         .map_err(|e| e.to_string())?;
     let config = match config_override {
         Some(c) => c,
-        None => state
-            .db
-            .get_provider_config(&provider_id)
-            .map_err(|e| e.to_string())?,
+        None => resolve_effective_provider_config(&state, &provider_id)?,
     };
     provider
         .list_targets(&config)
@@ -595,15 +694,24 @@ async fn create_ticket_from_action_item(
         .providers
         .get(&request.provider_id)
         .map_err(|e| e.to_string())?;
-    let config = state
-        .db
-        .get_provider_config(&request.provider_id)
-        .map_err(|e| e.to_string())?;
+    let config = resolve_effective_provider_config(&state, &request.provider_id)?;
 
     let target_id = if !request.target_id.trim().is_empty() {
         request.target_id.trim().to_string()
     } else {
-        config.default_target_id.trim().to_string()
+        // Fallback to the conversation's linked repository/project if not explicitly passed
+        let meeting = state
+            .db
+            .get_meeting_detail(&item.meeting_id)
+            .map_err(|e| e.to_string())?
+            .meeting;
+        if meeting.project_provider == request.provider_id && !meeting.project_target_id.is_empty()
+        {
+            meeting.project_target_id
+        } else {
+            return Err("Selecciona el repositorio o proyecto destino antes de crear el ticket."
+                .to_string());
+        }
     };
 
     let draft = TicketDraft {
@@ -634,6 +742,174 @@ async fn create_ticket_from_action_item(
             &created.external_url,
         )
         .map_err(|e| e.to_string())
+}
+
+fn resolve_effective_provider_config(
+    state: &State<'_, AppState>,
+    provider_id: &str,
+) -> Result<ProviderConfig, String> {
+    let provider = state
+        .providers
+        .get(provider_id)
+        .map_err(|e| e.to_string())?;
+    let def = provider.default_config();
+    let saved = state.db.list_provider_configs().map_err(|e| e.to_string())?;
+    if let Some(existing) = saved.into_iter().find(|c| c.provider_id == provider_id) {
+        let mut c = existing;
+        if c.transport.trim().is_empty() {
+            c.transport = def.transport;
+        }
+        if c.cli_command.trim().is_empty() {
+            c.cli_command = def.cli_command;
+        }
+        if c.mcp_command.trim().is_empty() {
+            c.mcp_command = def.mcp_command;
+        }
+        Ok(c)
+    } else {
+        Ok(def)
+    }
+}
+
+// =========================================================================
+// Calendar Detection & Floating Auto-Dismiss Recording Prompt Commands
+// =========================================================================
+
+#[tauri::command]
+fn get_calendar_status(state: State<'_, AppState>) -> CalendarStatus {
+    let settings = state.db.get_settings().unwrap_or_default();
+    state.calendar.status(&settings)
+}
+
+#[tauri::command]
+async fn request_calendar_permission(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<CalendarStatus, String> {
+    let _perm = calendar::request_calendar_permission_async().await;
+    let settings = state.db.get_settings().unwrap_or_default();
+    let events = state.calendar.sync_events(&settings).await;
+    let _ = app.emit("calendar:events-updated", &events);
+    tray::refresh_tray_menu(&app);
+    Ok(state.calendar.status(&settings))
+}
+
+#[tauri::command]
+async fn list_upcoming_calendar_events(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    force_sync: Option<bool>,
+) -> Result<Vec<CalendarEvent>, String> {
+    let settings = state.db.get_settings().unwrap_or_default();
+    let events = if force_sync.unwrap_or(false) {
+        let evs = state.calendar.sync_events(&settings).await;
+        tray::refresh_tray_menu(&app);
+        evs
+    } else {
+        let cached = state.calendar.cached_events();
+        if cached.is_empty() && settings.calendar_enabled {
+            let evs = state.calendar.sync_events(&settings).await;
+            tray::refresh_tray_menu(&app);
+            evs
+        } else {
+            cached
+        }
+    };
+    let now = Utc::now().timestamp();
+    Ok(events
+        .into_iter()
+        .filter(|e| !e.is_all_day && e.end_epoch > now)
+        .collect())
+}
+
+#[tauri::command]
+fn get_active_meeting_prompt(state: State<'_, AppState>) -> Option<MeetingPromptPayload> {
+    state.calendar.active_prompt()
+}
+
+#[tauri::command]
+fn set_meeting_prompt_hovered(state: State<'_, AppState>, hovered: bool) {
+    state.calendar.set_prompt_hovered(hovered);
+}
+
+#[tauri::command]
+fn dismiss_meeting_prompt(app: AppHandle) {
+    calendar::dismiss_meeting_prompt_inner(&app);
+}
+
+#[tauri::command]
+fn accept_meeting_prompt(app: AppHandle, event: CalendarEvent) -> Result<String, String> {
+    calendar::start_recording_calendar_event(&app, &event)
+}
+
+#[tauri::command]
+fn trigger_test_meeting_prompt(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let settings = state.db.get_settings().unwrap_or_default();
+    let is_en = settings.ui_language.eq_ignore_ascii_case("en");
+    let now = Utc::now();
+    let start = now + Duration::seconds(60);
+    let end = start + Duration::minutes(30);
+    let sample = CalendarEvent {
+        id: format!("test-{}", now.timestamp()),
+        title: if is_en {
+            "Product Weekly Sync".to_string()
+        } else {
+            "Sync semanal de producto".to_string()
+        },
+        start_epoch: start.timestamp(),
+        end_epoch: end.timestamp(),
+        start_iso: start.to_rfc3339(),
+        end_iso: end.to_rfc3339(),
+        calendar_name: if is_en {
+            "Calendar".to_string()
+        } else {
+            "Calendario".to_string()
+        },
+        location: "Google Meet".to_string(),
+        meeting_url: Some("https://meet.google.com/demo-bran-flow".to_string()),
+        platform: "google_meet".to_string(),
+        attendees: vec!["Sofía".to_string(), "Mateo".to_string()],
+        is_all_day: false,
+        source: "macos_calendar".to_string(),
+    };
+    let timeout = settings.calendar_prompt_timeout_secs.clamp(10, 120);
+    calendar::show_meeting_prompt(&app, sample, timeout, true)
+}
+
+#[tauri::command]
+fn open_calendar_privacy_settings() -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars")
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn list_ai_cli_providers(
+    state: State<'_, AppState>,
+    settings_override: Option<AppSettings>,
+) -> Result<Vec<AiCliProviderInfo>, String> {
+    let settings = match settings_override {
+        Some(s) => s,
+        None => state.db.get_settings().unwrap_or_default(),
+    };
+    Ok(ai_runner::list_ai_cli_providers(&settings).await)
+}
+
+#[tauri::command]
+async fn verify_ai_cli(
+    provider_id: String,
+    config: Option<AiCliConfig>,
+) -> Result<AiCliVerifyResult, String> {
+    let cfg = config.unwrap_or_default();
+    Ok(ai_runner::verify_ai_cli(&provider_id, &cfg).await)
 }
 
 #[tauri::command]
@@ -690,18 +966,44 @@ pub fn run() {
             let recorder = Arc::new(RecordingManager::new());
             let whisper = Arc::new(WhisperEngine::new());
             let providers = Arc::new(ProviderRegistry::with_defaults());
+            let calendar = Arc::new(CalendarManager::new());
 
             app.manage(AppState {
                 db,
                 recorder,
                 whisper,
                 providers,
+                calendar,
+                should_quit: AtomicBool::new(false),
                 models_dir,
                 recordings_dir,
                 db_path,
             });
 
+            tray::setup_tray(app.handle())?;
+            calendar::spawn_calendar_monitor(app.handle().clone());
+
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == "main" {
+                    let state = window.state::<AppState>();
+                    let should_quit = state.should_quit.load(Ordering::SeqCst);
+                    let close_to_tray = state
+                        .db
+                        .get_settings()
+                        .map(|s| s.close_to_tray)
+                        .unwrap_or(true);
+                    if !should_quit && close_to_tray {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
+                } else if window.label() == calendar::PROMPT_WINDOW_LABEL {
+                    api.prevent_close();
+                    calendar::dismiss_meeting_prompt_inner(window.app_handle());
+                }
+            }
         })
         .invoke_handler(tauri::generate_handler![
             list_meetings,
@@ -731,19 +1033,40 @@ pub fn run() {
             ask_meeting,
             export_meeting_markdown,
             extract_action_items,
+            split_action_item,
+            merge_action_items,
             create_action_item,
             update_action_item,
             delete_action_item,
+            bulk_update_action_items,
+            bulk_delete_action_items,
             list_ticket_providers,
             list_provider_configs,
             save_provider_config,
             test_provider_connection,
             list_provider_targets,
             create_ticket_from_action_item,
+            get_calendar_status,
+            request_calendar_permission,
+            list_upcoming_calendar_events,
+            get_active_meeting_prompt,
+            set_meeting_prompt_hovered,
+            dismiss_meeting_prompt,
+            accept_meeting_prompt,
+            trigger_test_meeting_prompt,
+            open_calendar_privacy_settings,
+            list_ai_cli_providers,
+            verify_ai_cli,
             open_external_url
         ])
-        .run(tauri::generate_context!())
-        .expect("Error al iniciar BranFlow");
+        .build(tauri::generate_context!())
+        .expect("Error al iniciar BranFlow")
+        .run(|app_handle, event| {
+            #[cfg(target_os = "macos")]
+            if let RunEvent::Reopen { .. } = event {
+                tray::show_main_window(app_handle);
+            }
+        });
 }
 
 fn migrate_legacy_data_dir(new_dir: &std::path::Path) {

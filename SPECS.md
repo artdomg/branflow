@@ -1,0 +1,72 @@
+# BranFlow — Product Specifications
+
+Living specification of all shipped features in **BranFlow**. Keep this document updated whenever features are added or changed.
+
+---
+
+## 1. Audio Capture & Active Call Detection
+- **Native macOS system audio + microphone capture:** Simultaneously captures system call audio (Core Audio Process Tap on macOS 14.2+) and local microphone input on separate channels, with no virtual audio drivers required.
+- **Active call detection:** Detects active audio from common conferencing apps (Zoom, Google Meet in Chrome/Arc/Safari/Brave, Microsoft Teams, Slack) and offers one-click recording from the sidebar.
+- **Audio import:** Imports local `.wav`, `.mp3`, `.m4a`, `.aac`, `.ogg`, `.flac`, and `.webm` files into any meeting for offline transcription and speaker separation.
+- **Optional WAV archival:** Disabled by default to save disk space; configurable in Settings.
+
+## 2. Local Transcription & Speaker Diarization
+- **Local Whisper (Metal GPU):** Built-in model download manager (`Tiny`, `Base`, `Small`, `Large v3 Turbo Q5`) running offline with Apple Silicon Metal acceleration.
+- **Per-recording language override:** Default transcription language in Settings (`es`, `en`, `auto`, `pt`, `fr`, `de`, `it`) plus an individual language selector on every meeting (updates live even mid-recording).
+- **Two-tier speaker diarization:**
+  - Physical channel separation assigns microphone audio to the local user profile with speaker bleed/echo suppression.
+  - Online acoustic clustering separates remote speakers automatically.
+- **Speaker & transcript management:** Rename speakers, change colors, merge duplicate speaker profiles, reassign individual transcript turns, edit transcript text inline, filter by speaker/keyword, and insert quotes into notes.
+
+## 3. Notes Workspace, Enhancement & Ask
+- **Four primary document views:** `My notes`, `Enhanced`, `Action Items (N)`, and `Split` (side-by-side raw + enhanced).
+- **Note enhancement templates:** Blends handwritten notes with the speaker-attributed transcript using built-in templates (*Executive summary*, *1:1 meeting*, *Discovery & sales*, *Daily / Standup*, *Tech & product design*).
+- **Interactive Markdown & export:** Toggle checkboxes directly in rendered enhanced notes, edit raw Markdown, copy Markdown to clipboard, or download as `.md`.
+- **Ask panel:** Conversational Q&A over the current meeting's notes and transcript with suggested prompts.
+- **Floating bottom dock:** Quick access to **Record / Pause / Stop** (with live mic/system level meters), **Extract actions**, template selector, and **Enhance notes**.
+
+## 4. Action Items, Bulk Triage & Ticket Creation
+- **Conversation-level intelligent extraction:** Analyzes the full transcript and notes to decide when to **split** a multi-task dialogue into multiple atomic action items and when to **group** related turns into a single deliverable, with an upgraded offline clause-splitting fallback.
+- **Center-stage Action Items workspace:**
+  - Status filters (`All`, `To review`, `Approved`, `Tickets`).
+  - Inline editing of multi-line title, assignee, priority (`Urgent`, `High`, `Medium`, `Low`), Markdown description, and labels.
+  - Clickable transcript source quotes that open, scroll to, and highlight the exact spoken turn in the adjacent Transcript drawer.
+  - Interactive **Split** (divides an item into two) and **Merge** (combines 2+ selected items).
+  - Post-recording banner prompting immediate action item extraction when a call finishes.
+  - Per-turn quick **+ Action** button in the Transcript drawer.
+- **Bulk actions:**
+  - Master **Select all** checkbox (with indeterminate state), `Shift + Click` range selection, and `Esc` to clear.
+  - Contextual bulk toolbar for selected items: **Create N tickets**, **Merge (N)**, **Delete (N)**, **Approve / To review**, **Assign to…**, **Priority…**, and **Add labels**.
+  - Atomic SQLite transactions for bulk updates and deletes; items with already-created tickets remain protected from field mutation.
+- **Extensible ticket providers (GitHub & Linear):**
+  - Per-conversation repository/project binding picker (never tied globally to one repo).
+  - Zero-token authentication via local CLIs (`gh`, `orca linear`) and MCP servers (stdio & Streamable HTTP, including official Linear MCP).
+  - Single and batch ticket review modal with live destination loading, field overrides, and direct links to created issues.
+
+## 5. AI Engines & Local CLI Management
+- **Supported local AI CLIs:** **Claude Code (`claude`)**, **Codex CLI (`codex`)**, **Antigravity (`agy`)**, **OpenCode (`opencode`)**, and **Gemini CLI (`gemini`)**.
+- **Additional engines:** Built-in offline engine, **Ollama (local)**, and **OpenAI-compatible API**.
+- **Settings → AI & CLIs:**
+  - Auto-detects installed CLIs, resolved binary paths, and versions (with on-demand re-scan).
+  - Per-CLI custom configuration: custom binary/path override, optional model override, and optional extra CLI flags.
+  - Live **Verify** action per CLI running a real end-to-end health check with latency and sample reply/error diagnostics.
+  - Inline engine switcher directly in the Action Items workspace.
+
+## 6. Menu Bar Tray & Calendar Meeting Detection
+- **Close-to-tray:** Closing the main window hides BranFlow to the macOS menu bar tray (adaptive monochrome template icon) while keeping background monitoring active. Clicking the Dock icon or tray menu restores the window. Configurable in **Settings → General**.
+- **Menu bar actions:** Open BranFlow, New Note, Start/Stop Recording, one-click recording for the next upcoming calendar meeting, and Quit.
+- **Calendar integration:**
+  - Native **macOS Calendar (EventKit)** support (automatically reads synced iCloud, Google Calendar, and Exchange calendars, skipping canceled/declined events).
+  - Optional `.ics` calendar feed URLs (including recurring `DAILY`/`WEEKLY` rules).
+  - Automatic detection of video meeting links and platforms (`Google Meet`, `Zoom`, `Teams`, `Slack`) and attendee lists.
+  - Upcoming meeting card and one-click calendar connect prompt in the sidebar.
+- **Auto-dismissing floating meeting prompt:**
+  - Always-on-top, non-focus-stealing top-right floating window shown ahead of upcoming meetings (even when the main window is hidden in the tray).
+  - Displays meeting title, time, platform, and attendees with **Record call** (creates a pre-filled note, starts recording, and opens BranFlow) and **Ignore** actions.
+  - Smooth countdown progress bar that pauses on hover and automatically hides the prompt if unanswered (configurable `15s / 30s / 45s / 60s` timeout + backend failsafe watchdog).
+  - **Test floating prompt** button in **Settings → Calendar**.
+
+## 7. Storage, Search, Appearance & Localization
+- **Local storage & search:** All data stored locally in SQLite with full-text search across notes and transcripts, plus folder organization.
+- **Appearance:** Light and dark themes with instant toggle.
+- **Localization:** Full Spanish (`es`) and English (`en`) UI localization with live switching.

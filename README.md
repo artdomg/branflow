@@ -1,50 +1,58 @@
 # BranFlow
 
-Aplicacion de escritorio local inspirada en [Granola](https://www.granola.ai), construida con **Tauri v2**, **React**, **TypeScript** y **SQLite (FTS5)** para tomar notas de tus llamadas de **Google Meet, Zoom, Microsoft Teams, Slack** y otras apps **sin unir bots** a la reunion.
+A local-first desktop app built with **Tauri v2**, **React**, **TypeScript**, and **SQLite (FTS5)** to capture, transcribe, and turn calls from **Google Meet, Zoom, Microsoft Teams, Slack**, and other apps into structured notes and trackable tickets — directly on your Mac.
 
-## Caracteristicas principales
+## Key Features
 
-- **Sin bots ni drivers virtuales:** En macOS 14.2+, utiliza la API nativa **Core Audio Process Tap** (`AudioHardwareCreateProcessTap`) para capturar directamente el audio del sistema mientras captura tu microfono en paralelo en un canal independiente.
-- **Diferenciacion automatica de hablantes (2 niveles):**
-  1. **Separacion por canal fisico:** Todo lo que entra por tu microfono se atribuye a tu perfil local (`Tú`), con supresion de eco/sangrado cuando usas altavoces.
-  2. **Huella acustica local para participantes remotos:** Extrae caracteristicas MFCC + frecuencia fundamental (pitch F0) + perfil espectral directamente en Rust y agrupa dinamicamente las voces remotas (`Participante 1`, `Participante 2`...). Puedes renombrar hablantes, reasignar turnos o fusionar perfiles en un clic.
-- **Transcripcion 100% local con Whisper (Metal GPU):** Incluye gestor integrado para descargar modelos GGML (`Tiny`, `Base`, `Small`, `Large v3 Turbo Q5`) acelerados por Apple Silicon Metal.
-- **Notas estilo Granola ("Mejorar notas"):** Escribe apuntes rapidos durante la llamada y combinalos con la transcripcion atribuida por hablante usando plantillas (*Resumen ejecutivo*, *1:1*, *Descubrimiento y ventas*, *Daily / Standup*, *Diseno tecnico*). Incluye motor local integrado sin servidor y soporte opcional para **Ollama / LM Studio** (`http://localhost:11434/v1`).
-- **Base de datos SQLite local + busqueda instantanea FTS5:** Todas las llamadas, notas, hablantes, transcripciones y perfiles acusticos viven unicamente en tu equipo (`~/Library/Application Support/com.branflow.app/branflow.sqlite`).
-- **Deteccion de llamadas activas e importacion de audio:** Detecta cuando Zoom, Google Meet (Chrome/Arc/Safari/Brave), Teams o Slack tienen audio activo, y permite importar grabaciones `.wav`, `.mp3`, `.m4a` para transcribirlas y separar hablantes localmente.
+- **Native macOS audio capture (no virtual audio drivers):** On macOS 14.2+, uses Apple's **Core Audio Process Tap** (`AudioHardwareCreateProcessTap`) to capture system call audio while capturing your microphone on an independent channel.
+- **Two-tier local speaker diarization:**
+  1. **Physical channel separation:** Audio from your microphone is attributed to your local profile (`You`), with echo-bleed suppression when using speakers.
+  2. **Acoustic clustering for remote participants:** Extracts 52-D MFCC, fundamental frequency (F0 pitch), and spectral features in Rust to dynamically separate remote voices (`Speaker 1`, `Speaker 2`…). Rename speakers, reassign turns, or merge profiles in one click.
+- **100% local Whisper transcription (Metal GPU):** Built-in model manager for Apple Silicon Metal-accelerated GGML models (`Tiny`, `Base`, `Small`, `Large v3 Turbo Q5`) with per-recording language overrides.
+- **Local AI CLIs with live configuration & verification:** Use your locally signed-in AI CLIs with no manual API keys required — **Claude Code (`claude`)**, **Codex CLI (`codex`)**, **Antigravity (`agy`)**, **OpenCode (`opencode`)**, and **Gemini CLI (`gemini`)** — alongside the built-in offline engine, **Ollama**, or any **OpenAI-compatible API**. Configure custom paths, models, and extra flags, and run live health checks directly in **Settings → AI & CLIs**.
+- **Enhanced notes & Ask:** Take rough notes during a call and blend them with the speaker-attributed transcript using templates (*Executive summary*, *1:1 meeting*, *Discovery & sales*, *Daily / Standup*, *Tech & product design*), or ask questions across the call.
+- **Action Items workspace, bulk actions & ticket creation (GitHub & Linear):**
+  - Analyzes the full conversation to intelligently **split** multi-task dialogues into atomic items and **group** related turns, with interactive **Split**, **Merge**, clickable transcript citations, and **bulk actions** (select all, Shift+Click range selection, bulk approve, assign, set priority, add labels, merge, delete, and batch ticket creation).
+  - Bind each conversation to any **GitHub** repository or **Linear** team/project using local CLIs (`gh`, `orca linear`) or **MCP** servers (including the official Linear MCP) with an extensible provider architecture ready for future trackers.
+- **Menu bar tray & calendar meeting detection:**
+  - Closing the main window sends BranFlow to the macOS menu bar tray so background monitoring stays active.
+  - Connects natively to **macOS Calendar (EventKit)** (automatically syncing iCloud, Google Calendar, and Exchange accounts) plus optional `.ics` feeds, and displays a lightweight, always-on-top floating prompt before a meeting starts that **auto-dismisses** if unanswered.
+- **Local SQLite storage + FTS5 search & ES/EN UI:** All meetings, notes, transcripts, speaker profiles, and action items stay on your device (`~/Library/Application Support/com.branflow.app/branflow.sqlite`), with full English and Spanish interface localization.
 
-## Requisitos (macOS)
+## Requirements (macOS)
 
-- macOS 14.2 o superior (recomendado Apple Silicon para aceleracion Metal en Whisper)
-- Node.js 20+ y `pnpm`
-- Rust (`cargo` / `rustc`) y Xcode Command Line Tools (`cmake`)
-- Opcional: `ffmpeg` (para importar archivos `.mp3`/`.m4a`/`.ogg` externos)
+- macOS 14.2 or later (Apple Silicon recommended for Metal-accelerated Whisper)
+- Node.js 20+ and `pnpm`
+- Rust (`cargo` / `rustc`) and Xcode Command Line Tools (`cmake`)
+- Optional: `ffmpeg` (for importing external `.mp3`, `.m4a`, or `.ogg` recordings)
+- Optional: `gh` CLI (for GitHub), `npx` / `orca linear` (for Linear), and any local AI CLI (`claude`, `codex`, `agy`, `opencode`, `gemini`)
 
-## Ejecutar en modo desarrollo
+## Development
 
 ```bash
 pnpm install
 pnpm tauri dev
 ```
 
-Al iniciar la primera grabacion en macOS, el sistema solicitara permisos para:
-1. **Microfono** (para transcribir tu voz como `Tú`).
-2. **Audio del sistema** (*Solo grabacion de audio del sistema*, sin necesidad de compartir pantalla ni instalar BlackHole).
+When starting your first recording on macOS, the system will request permission for:
+1. **Microphone** (to transcribe your voice as `You`).
+2. **System Audio Recording** (*System Audio Recording Only* — no screen recording or BlackHole required).
+3. **Calendar** (optional, in **Settings → Calendar**, to detect upcoming meetings and show the floating recording prompt).
 
-Dentro de **Ajustes > Whisper local**, descarga un modelo (por ejemplo `Whisper Base`, 148 MB) para habilitar la transcripcion offline en tiempo real.
+Open **Settings → Local Whisper** to download a model (e.g., `Whisper Base`, 148 MB) for real-time offline transcription.
 
-## Compilar aplicacion de escritorio (.app / .dmg)
+## Build Desktop App (.app / .dmg)
 
 ```bash
 pnpm tauri build
 ```
 
-## Pruebas
+## Tests
 
 ```bash
-# Pruebas unitarias en Rust (SQLite FTS5, fusion de hablantes y diarizacion acustica)
+# Rust unit tests (SQLite FTS5, bulk action items, diarization, AI CLI runners, ICS/calendar detection)
 cargo test --manifest-path src-tauri/Cargo.toml
 
-# Verificacion de tipos y build de produccion React
+# TypeScript type-check and React production build
 pnpm build
 ```

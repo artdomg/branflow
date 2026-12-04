@@ -10,9 +10,13 @@ import {
 import type {
   ActionItem,
   ActiveCallApp,
+  AiCliProviderInfo,
   AppSettings,
   AudioDeviceInfo,
   AudioLevelsEvent,
+  BulkUpdateActionItemsPayload,
+  CalendarEvent,
+  CalendarStatus,
   CreateTicketRequest,
   MeetingDetail,
   MeetingSummary,
@@ -27,10 +31,11 @@ import type {
   WhisperModelInfo,
 } from "./types";
 import { Sidebar } from "./components/Sidebar";
-import { NoteWorkspace } from "./components/NoteWorkspace";
+import { NoteWorkspace, type NoteViewMode } from "./components/NoteWorkspace";
 import { TranscriptDrawer } from "./components/TranscriptDrawer";
 import { SettingsModal, type SettingsTab } from "./components/SettingsModal";
 import { TicketCreateModal } from "./components/TicketCreateModal";
+import { ProjectPickerModal } from "./components/ProjectPickerModal";
 
 const DEFAULT_SETTINGS: AppSettings = {
   whisperModel: "base",
@@ -46,8 +51,15 @@ const DEFAULT_SETTINGS: AppSettings = {
   llmBaseUrl: "http://localhost:11434/v1",
   llmModel: "llama3.2",
   llmApiKey: "",
+  aiCliConfigs: {},
   theme: "light",
   userDisplayName: "Tú",
+  closeToTray: true,
+  calendarEnabled: true,
+  calendarLeadMins: 2,
+  calendarPromptTimeoutSecs: 30,
+  calendarOnlyMeetings: false,
+  calendarIcsUrls: "",
 };
 
 const EMPTY_RECORDING: RecordingStatus = {
@@ -70,8 +82,13 @@ export function App() {
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [audioDevices, setAudioDevices] = useState<AudioDeviceInfo[]>([]);
   const [activeCallApps, setActiveCallApps] = useState<ActiveCallApp[]>([]);
+  const [upcomingEvents, setUpcomingEvents] = useState<CalendarEvent[]>([]);
+  const [calendarStatus, setCalendarStatus] = useState<CalendarStatus | null>(
+    null
+  );
   const [models, setModels] = useState<WhisperModelInfo[]>([]);
   const [diagnostics, setDiagnostics] = useState<SystemDiagnostics | null>(null);
+  const [aiCliProviders, setAiCliProviders] = useState<AiCliProviderInfo[]>([]);
   const [providers, setProviders] = useState<ProviderMetadata[]>([]);
   const [providerConfigs, setProviderConfigs] = useState<ProviderConfig[]>([]);
   const [downloadProgress, setDownloadProgress] = useState<
@@ -85,11 +102,18 @@ export function App() {
   const [audioLevels, setAudioLevels] = useState<AudioLevelsEvent | null>(null);
 
   const [drawerOpen, setDrawerOpen] = useState(true);
+  const [viewMode, setViewMode] = useState<NoteViewMode>("raw");
+  const [activeAiEngine, setActiveAiEngine] = useState<string>("local_builtin");
+  const [highlightedSegmentId, setHighlightedSegmentId] = useState<
+    string | null
+  >(null);
+  const [showPostRecordingBanner, setShowPostRecordingBanner] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] =
     useState<SettingsTab>("general");
   const [ticketModalItems, setTicketModalItems] = useState<ActionItem[]>([]);
+  const [projectPickerOpen, setProjectPickerOpen] = useState(false);
 
   const [isEnhancing, setIsEnhancing] = useState(false);
   const [isImportingAudio, setIsImportingAudio] = useState(false);
@@ -162,6 +186,16 @@ export function App() {
         const d = await api.getMeetingDetail(id);
         setDetail(d);
         setSelectedMeetingId(id);
+        setShowPostRecordingBanner(false);
+        setHighlightedSegmentId(null);
+        if (
+          d.meeting.enhancedNotes.trim().length > 0 &&
+          d.meeting.status === "completed"
+        ) {
+          setViewMode("enhanced");
+        } else {
+          setViewMode("raw");
+        }
       } catch (err) {
         showToast(MESSAGES[localeRef.current].toastLoadError(String(err)));
       }
@@ -184,6 +218,9 @@ export function App() {
           loadedApps,
           loadedProviders,
           loadedProviderConfigs,
+          loadedCalStatus,
+          loadedUpcoming,
+          loadedAiClis,
           list,
           fl,
         ] = await Promise.all([
@@ -196,6 +233,9 @@ export function App() {
           api.listActiveCallApps(),
           api.listTicketProviders(),
           api.listProviderConfigs(),
+          api.getCalendarStatus(),
+          api.listUpcomingCalendarEvents(false),
+          api.listAiCliProviders(),
           api.listMeetings("Todas", ""),
           api.listFolders(),
         ]);
@@ -206,6 +246,13 @@ export function App() {
           ...loadedSettings,
           uiLanguage: normalizeLocale(loadedSettings.uiLanguage),
         });
+        const firstInstalledCli = loadedAiClis.find((c) => c.installed)?.id;
+        setActiveAiEngine(
+          loadedSettings.llmProvider !== "local_builtin"
+            ? loadedSettings.llmProvider
+            : firstInstalledCli ?? "local_builtin"
+        );
+        setAiCliProviders(loadedAiClis);
         setTemplates(loadedTemplates);
         setAudioDevices(loadedDevices);
         setModels(loadedModels);
@@ -214,6 +261,8 @@ export function App() {
         setActiveCallApps(loadedApps);
         setProviders(loadedProviders);
         setProviderConfigs(loadedProviderConfigs);
+        setCalendarStatus(loadedCalStatus);
+        setUpcomingEvents(loadedUpcoming);
         setMeetings(list);
         setFolders(fl);
 
@@ -222,6 +271,12 @@ export function App() {
           if (mounted) {
             setDetail(firstDetail);
             setSelectedMeetingId(list[0].id);
+            setViewMode(
+              firstDetail.meeting.enhancedNotes.trim().length > 0 &&
+                firstDetail.meeting.status === "completed"
+                ? "enhanced"
+                : "raw"
+            );
           }
         }
       } catch (err) {
@@ -260,6 +315,10 @@ export function App() {
     let unlistenLevels: (() => void) | undefined;
     let unlistenSpk: (() => void) | undefined;
     let unlistenModel: (() => void) | undefined;
+    let unlistenCalEvents: (() => void) | undefined;
+    let unlistenCalStarted: (() => void) | undefined;
+    let unlistenTrayNew: (() => void) | undefined;
+    let unlistenTrayToggle: (() => void) | undefined;
 
     (async () => {
       unlistenSeg = await api.onTranscriptSegment((seg: TranscriptSegment) => {
@@ -305,6 +364,59 @@ export function App() {
           }
         }
       );
+
+      unlistenCalEvents = await api.onCalendarEventsUpdated((events) => {
+        const now = Math.floor(Date.now() / 1000);
+        setUpcomingEvents(
+          events.filter((e) => !e.isAllDay && e.endEpoch > now)
+        );
+        api.getCalendarStatus().then(setCalendarStatus).catch(() => {});
+      });
+
+      unlistenCalStarted = await api.onCalendarMeetingStarted(
+        async ({ meetingId, recordingStatus: rec }) => {
+          setRecordingStatus(rec);
+          setDrawerOpen(true);
+          try {
+            const loaded = await api.getMeetingDetail(meetingId);
+            setDetail(loaded);
+            setSelectedMeetingId(meetingId);
+            setViewMode("raw");
+            await refreshMeetingsList();
+            showToast(
+              MESSAGES[localeRef.current].toastCalendarStarted(
+                loaded.meeting.title
+              )
+            );
+          } catch {
+            // Ignore transient load error
+          }
+        }
+      );
+
+      unlistenTrayNew = await api.onTrayNewNote(() => {
+        void handleCreateMeeting();
+      });
+
+      unlistenTrayToggle = await api.onTrayToggleRecord(async () => {
+        const st = await api.getRecordingStatus();
+        if (st.isRecording) {
+          await handleStopRecording();
+        } else if (selectedIdRef.current) {
+          const started = await api.startRecording(selectedIdRef.current, 0);
+          setRecordingStatus(started);
+          setDrawerOpen(true);
+          await refreshMeetingsList();
+        } else {
+          const created = await handleCreateMeeting();
+          if (created) {
+            const started = await api.startRecording(created.meeting.id, 0);
+            setRecordingStatus(started);
+            setDrawerOpen(true);
+            await refreshMeetingsList();
+          }
+        }
+      });
     })();
 
     return () => {
@@ -312,6 +424,10 @@ export function App() {
       unlistenLevels?.();
       unlistenSpk?.();
       unlistenModel?.();
+      unlistenCalEvents?.();
+      unlistenCalStarted?.();
+      unlistenTrayNew?.();
+      unlistenTrayToggle?.();
     };
   }, [refreshMeetingsList, showToast]);
 
@@ -387,6 +503,9 @@ export function App() {
     platform?: string;
     folder?: string;
     language?: string;
+    projectProvider?: string;
+    projectTargetId?: string;
+    projectTargetName?: string;
     templateId?: string;
   }) => {
     if (!detail) return;
@@ -425,7 +544,11 @@ export function App() {
       }
     };
 
-    if (patch.language !== undefined || patch.platform !== undefined) {
+    if (
+      patch.language !== undefined ||
+      patch.platform !== undefined ||
+      patch.projectTargetId !== undefined
+    ) {
       void flush();
     } else {
       saveTimerRef.current = window.setTimeout(() => {
@@ -491,7 +614,14 @@ export function App() {
       setRecordingStatus(st);
       setAudioLevels(null);
       if (selectedMeetingId) {
-        await loadMeeting(selectedMeetingId);
+        const refreshed = await api.getMeetingDetail(selectedMeetingId);
+        setDetail(refreshed);
+        if (
+          refreshed.segments.length > 0 &&
+          refreshed.actionItems.length === 0
+        ) {
+          setShowPostRecordingBanner(true);
+        }
       }
       await refreshMeetingsList();
     } catch (err) {
@@ -585,22 +715,87 @@ export function App() {
   // Action Items & Ticket Creation Handlers
   // =========================================================================
 
-  const handleExtractActions = async () => {
+  const handleExtractActions = async (engineOverride?: string) => {
     if (!detail) return;
     setIsExtractingActions(true);
+    setShowPostRecordingBanner(false);
     try {
-      const beforeCount = detail.actionItems.length;
-      const updatedList = await api.extractActionItems(detail.meeting.id);
-      setDetail((prev) =>
-        prev ? { ...prev, actionItems: updatedList } : prev
+      const resp = await api.extractActionItems(
+        detail.meeting.id,
+        engineOverride
       );
-      const added = Math.max(0, updatedList.length - beforeCount);
-      showToast(t.toastExtractedActions(added));
+      setDetail((prev) =>
+        prev ? { ...prev, actionItems: resp.actionItems } : prev
+      );
+      const engineName =
+        aiCliProviders.find((c) => c.id === resp.engineUsed)?.name ??
+        (resp.engineUsed === "claude_cli"
+          ? t.aiClaudeCli
+          : resp.engineUsed === "codex_cli"
+          ? t.aiCodexCli
+          : resp.engineUsed === "agy_cli"
+          ? t.aiAgyCli
+          : resp.engineUsed === "opencode_cli"
+          ? t.aiOpencodeCli
+          : resp.engineUsed === "gemini_cli"
+          ? t.aiGeminiCli
+          : resp.engineUsed === "ollama"
+          ? t.aiOllama
+          : resp.engineUsed === "openai_compatible"
+          ? t.aiOpenaiCompatible
+          : t.aiLocalBuiltin);
+      if (resp.fallbackNotice) {
+        showToast(
+          `${t.toastExtractedWithEngine(resp.addedCount, engineName)} (${resp.fallbackNotice})`
+        );
+      } else {
+        showToast(t.toastExtractedWithEngine(resp.addedCount, engineName));
+      }
     } catch (err) {
       showToast(String(err));
     } finally {
       setIsExtractingActions(false);
     }
+  };
+
+  const handleSplitActionItem = async (id: string) => {
+    try {
+      const updated = await api.splitActionItem(id);
+      setDetail((prev) =>
+        prev ? { ...prev, actionItems: updated } : prev
+      );
+      showToast(t.toastActionSplit);
+    } catch (err) {
+      showToast(String(err));
+    }
+  };
+
+  const handleMergeActionItems = async (ids: string[]) => {
+    try {
+      const updated = await api.mergeActionItems(ids);
+      setDetail((prev) =>
+        prev ? { ...prev, actionItems: updated } : prev
+      );
+      showToast(t.toastActionsMerged);
+    } catch (err) {
+      showToast(String(err));
+    }
+  };
+
+  const handleJumpToSegment = (segmentId: string) => {
+    setDrawerOpen(true);
+    setHighlightedSegmentId(segmentId);
+    window.setTimeout(() => {
+      setHighlightedSegmentId((curr) => (curr === segmentId ? null : curr));
+    }, 3200);
+  };
+
+  const handleChangeAiEngine = async (engine: string) => {
+    setActiveAiEngine(engine);
+    const next = { ...settings, llmProvider: engine };
+    setSettings(next);
+    const saved = await api.saveSettings(next);
+    setSettings(saved);
   };
 
   const handleAddManualAction = async () => {
@@ -647,6 +842,7 @@ export function App() {
           ? { ...prev, actionItems: [...prev.actionItems, created] }
           : prev
       );
+      setViewMode("actions");
       showToast(t.toastActionAdded);
     } catch (err) {
       showToast(String(err));
@@ -687,6 +883,33 @@ export function App() {
     }
   };
 
+  const handleBulkUpdateActionItems = async (
+    payload: BulkUpdateActionItemsPayload
+  ) => {
+    try {
+      const updated = await api.bulkUpdateActionItems(payload);
+      setDetail((prev) =>
+        prev ? { ...prev, actionItems: updated } : prev
+      );
+      showToast(t.toastBulkUpdated(payload.ids.length));
+    } catch (err) {
+      showToast(String(err));
+    }
+  };
+
+  const handleBulkDeleteActionItems = async (ids: string[]) => {
+    if (!detail) return;
+    try {
+      const remaining = await api.bulkDeleteActionItems(detail.meeting.id, ids);
+      setDetail((prev) =>
+        prev ? { ...prev, actionItems: remaining } : prev
+      );
+      showToast(t.toastBulkDeleted(ids.length));
+    } catch (err) {
+      showToast(String(err));
+    }
+  };
+
   const handleCreateTickets = async (requests: CreateTicketRequest[]) => {
     const createdItems: ActionItem[] = [];
     for (const req of requests) {
@@ -710,11 +933,84 @@ export function App() {
     }
   };
 
+  const handleBindMeetingProject = (binding: {
+    projectProvider: string;
+    projectTargetId: string;
+    projectTargetName: string;
+  }) => {
+    handleUpdateField(binding);
+    if (binding.projectTargetId) {
+      showToast(
+        t.linkProjectLinkedToast(
+          binding.projectTargetName || binding.projectTargetId
+        )
+      );
+    } else {
+      showToast(t.linkProjectUnlinkedToast);
+    }
+  };
+
   const handleSaveSettings = async (next: AppSettings) => {
     const saved = await api.saveSettings(next);
     setSettings(saved);
-    const diag = await api.getSystemDiagnostics();
+    setActiveAiEngine(saved.llmProvider);
+    const [diag, calStatus, calEvents, cliList] = await Promise.all([
+      api.getSystemDiagnostics(),
+      api.getCalendarStatus(),
+      api.listUpcomingCalendarEvents(true),
+      api.listAiCliProviders(saved),
+    ]);
     setDiagnostics(diag);
+    setCalendarStatus(calStatus);
+    setUpcomingEvents(calEvents);
+    setAiCliProviders(cliList);
+  };
+
+  const handleRefreshAiCliProviders = async (draftSettings?: AppSettings) => {
+    const list = await api.listAiCliProviders(draftSettings);
+    setAiCliProviders(list);
+  };
+
+  const handleRequestCalendarPermission = async () => {
+    const status = await api.requestCalendarPermission();
+    setCalendarStatus(status);
+    const evs = await api.listUpcomingCalendarEvents(true);
+    setUpcomingEvents(evs);
+  };
+
+  const handleSyncCalendarNow = async () => {
+    const evs = await api.listUpcomingCalendarEvents(true);
+    setUpcomingEvents(evs);
+    const status = await api.getCalendarStatus();
+    setCalendarStatus(status);
+  };
+
+  const handleRecordCalendarEvent = async (ev: CalendarEvent) => {
+    try {
+      const meetingId = await api.acceptMeetingPrompt(ev);
+      const [loaded, rec] = await Promise.all([
+        api.getMeetingDetail(meetingId),
+        api.getRecordingStatus(),
+      ]);
+      setDetail(loaded);
+      setSelectedMeetingId(meetingId);
+      setRecordingStatus(rec);
+      setDrawerOpen(true);
+      setViewMode("raw");
+      await refreshMeetingsList();
+      showToast(t.toastCalendarStarted(ev.title));
+    } catch (err) {
+      showToast(String(err));
+    }
+  };
+
+  const handleTriggerTestPrompt = async () => {
+    try {
+      await api.triggerTestMeetingPrompt();
+      showToast(t.toastCalendarTestShown);
+    } catch (err) {
+      showToast(String(err));
+    }
   };
 
   const handleSaveProviderConfigs = async (configs: ProviderConfig[]) => {
@@ -796,12 +1092,16 @@ export function App() {
               recordingStatus.isRecording ? recordingStatus.meetingId : null
             }
             activeCallApps={activeCallApps}
+            upcomingEvents={upcomingEvents}
+            calendarStatus={calendarStatus}
             whisperReady={whisperReady}
             theme={settings.theme}
             searchInputRef={searchInputRef}
             onSelectMeeting={loadMeeting}
             onCreateMeeting={() => handleCreateMeeting()}
             onRecordDetectedCall={handleRecordDetectedCall}
+            onRecordCalendarEvent={(ev) => void handleRecordCalendarEvent(ev)}
+            onConnectCalendar={() => void handleRequestCalendarPermission()}
             onChangeFolder={setActiveFolder}
             onChangeSearch={setSearchQuery}
             onOpenSettings={() => openSettings("general")}
@@ -828,12 +1128,19 @@ export function App() {
                   recordingStatus.isRecording ? recordingStatus.meetingId : null
                 }
                 activeCallApps={activeCallApps}
+                upcomingEvents={upcomingEvents}
+                calendarStatus={calendarStatus}
                 whisperReady={whisperReady}
                 theme={settings.theme}
                 searchInputRef={searchInputRef}
                 onSelectMeeting={loadMeeting}
                 onCreateMeeting={() => handleCreateMeeting()}
                 onRecordDetectedCall={handleRecordDetectedCall}
+                onRecordCalendarEvent={(ev) => {
+                  setMobileSidebarOpen(false);
+                  void handleRecordCalendarEvent(ev);
+                }}
+                onConnectCalendar={() => void handleRequestCalendarPermission()}
                 onChangeFolder={setActiveFolder}
                 onChangeSearch={setSearchQuery}
                 onOpenSettings={() => {
@@ -847,22 +1154,43 @@ export function App() {
           </div>
         )}
 
-        {/* Center Note Canvas */}
+        {/* Center Note & Action Items Canvas */}
         <NoteWorkspace
           detail={detail}
+          viewMode={viewMode}
+          onChangeViewMode={setViewMode}
           templates={templates}
           defaultLanguage={settings.language}
+          activeAiEngine={activeAiEngine}
+          diagnostics={diagnostics}
+          aiCliProviders={aiCliProviders}
           recordingStatus={recordingStatus}
           audioLevels={audioLevels}
           isEnhancing={isEnhancing}
+          isExtractingActions={isExtractingActions}
+          showPostRecordingBanner={showPostRecordingBanner}
           saveState={saveState}
           drawerOpen={drawerOpen}
+          onDismissPostRecordingBanner={() => setShowPostRecordingBanner(false)}
+          onChangeAiEngine={(eng) => void handleChangeAiEngine(eng)}
           onUpdateField={handleUpdateField}
+          onOpenProjectPicker={() => setProjectPickerOpen(true)}
           onDeleteMeeting={handleDeleteMeeting}
           onStartRecording={handleStartRecording}
           onTogglePause={handleTogglePause}
           onStopRecording={handleStopRecording}
           onEnhanceNotes={handleEnhanceNotes}
+          onExtractActions={handleExtractActions}
+          onAddManualAction={handleAddManualAction}
+          onUpdateActionItem={handleUpdateActionItem}
+          onBulkUpdateActionItems={handleBulkUpdateActionItems}
+          onBulkDeleteActionItems={handleBulkDeleteActionItems}
+          onSplitActionItem={handleSplitActionItem}
+          onMergeActionItems={handleMergeActionItems}
+          onDeleteActionItem={handleDeleteActionItem}
+          onOpenTicketModal={setTicketModalItems}
+          onOpenTicketUrl={(url) => void api.openExternalUrl(url)}
+          onJumpToSegment={handleJumpToSegment}
           onExportMarkdown={() =>
             detail
               ? api.exportMeetingMarkdown(detail.meeting.id)
@@ -874,9 +1202,9 @@ export function App() {
           onCreateMeeting={() => handleCreateMeeting()}
         />
 
-        {/* Right Collapsible Transcript, Actions, Speakers & Ask Drawer */}
+        {/* Right Collapsible Transcript, Speakers & Ask Drawer */}
         {drawerOpen && detail && (
-          <div className="fixed inset-y-0 right-0 z-30 w-[372px] max-w-[94vw] shadow-xl xl:static xl:z-auto xl:w-[376px] xl:shrink-0 xl:shadow-none">
+          <div className="fixed inset-y-0 right-0 z-30 w-[356px] max-w-[94vw] shadow-xl xl:static xl:z-auto xl:w-[356px] xl:shrink-0 xl:shadow-none">
             <TranscriptDrawer
               detail={detail}
               isRecordingThis={
@@ -884,7 +1212,7 @@ export function App() {
                 recordingStatus.meetingId === detail.meeting.id
               }
               isImportingAudio={isImportingAudio}
-              isExtractingActions={isExtractingActions}
+              highlightedSegmentId={highlightedSegmentId}
               onClose={() => setDrawerOpen(false)}
               onRenameSpeaker={handleRenameSpeaker}
               onMergeSpeakers={handleMergeSpeakers}
@@ -892,12 +1220,6 @@ export function App() {
               onUpdateSegmentText={handleUpdateSegmentText}
               onCiteSegment={handleCiteSegment}
               onCreateActionFromSegment={handleCreateActionFromSegment}
-              onExtractActions={handleExtractActions}
-              onAddManualAction={handleAddManualAction}
-              onUpdateActionItem={handleUpdateActionItem}
-              onDeleteActionItem={handleDeleteActionItem}
-              onOpenTicketModal={setTicketModalItems}
-              onOpenTicketUrl={(url) => void api.openExternalUrl(url)}
               onImportAudio={handleImportAudio}
               onAskQuestion={(q, history) =>
                 api.askMeeting(detail.meeting.id, q, history)
@@ -906,13 +1228,26 @@ export function App() {
           </div>
         )}
 
+        {/* Per-Conversation Repository / Project Picker */}
+        <ProjectPickerModal
+          open={projectPickerOpen}
+          meeting={detail?.meeting ?? null}
+          providers={providers}
+          providerConfigs={providerConfigs}
+          onClose={() => setProjectPickerOpen(false)}
+          onSelectProject={handleBindMeetingProject}
+          onOpenIntegrations={() => openSettings("integrations")}
+        />
+
         {/* Review & Create Ticket Modal (GitHub, Linear, and future providers) */}
         <TicketCreateModal
           items={ticketModalItems}
+          meeting={detail?.meeting ?? null}
           providers={providers}
           providerConfigs={providerConfigs}
           onClose={() => setTicketModalItems([])}
           onOpenIntegrations={() => openSettings("integrations")}
+          onBindMeetingProject={handleBindMeetingProject}
           onCreateTickets={handleCreateTickets}
         />
 
@@ -925,6 +1260,8 @@ export function App() {
           models={models}
           downloadProgress={downloadProgress}
           diagnostics={diagnostics}
+          calendarStatus={calendarStatus}
+          aiCliProviders={aiCliProviders}
           providers={providers}
           providerConfigs={providerConfigs}
           onClose={() => setSettingsOpen(false)}
@@ -933,11 +1270,15 @@ export function App() {
           onChangeUiLanguage={handleChangeUiLanguage}
           onChangeTheme={handleChangeTheme}
           onDownloadModel={handleDownloadModel}
+          onRequestCalendarPermission={handleRequestCalendarPermission}
+          onSyncCalendarNow={handleSyncCalendarNow}
+          onTriggerTestPrompt={handleTriggerTestPrompt}
+          onRefreshAiCliProviders={handleRefreshAiCliProviders}
         />
 
         {/* Toast Notification */}
         {toast && (
-          <div className="fixed right-5 top-5 z-50 max-w-sm rounded-xl border border-[var(--border)] bg-[var(--bg-surface)] px-4 py-2.5 text-scale-sm text-[var(--text-primary)] shadow-lg">
+          <div className="fixed right-5 top-14 z-50 max-w-sm rounded-xl border border-[var(--border)] bg-[var(--bg-surface)] px-4 py-2.5 text-scale-sm text-[var(--text-primary)] shadow-lg">
             {toast}
           </div>
         )}

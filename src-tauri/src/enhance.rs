@@ -1,39 +1,16 @@
 use std::collections::{HashMap, HashSet};
 
-use anyhow::{anyhow, Context, Result};
-use serde::{Deserialize, Serialize};
+use anyhow::Result;
 
+use crate::ai_runner::{is_external_ai_provider, run_ai_prompt};
 use crate::models::{AppSettings, ChatMessage, MeetingDetail, NoteTemplate, TranscriptSegment};
-
-#[derive(Serialize)]
-struct OpenAiChatRequest {
-    model: String,
-    messages: Vec<OpenAiMessage>,
-    temperature: f32,
-}
-
-#[derive(Serialize, Deserialize)]
-struct OpenAiMessage {
-    role: String,
-    content: String,
-}
-
-#[derive(Deserialize)]
-struct OpenAiChatResponse {
-    choices: Vec<OpenAiChoice>,
-}
-
-#[derive(Deserialize)]
-struct OpenAiChoice {
-    message: OpenAiMessage,
-}
 
 pub async fn enhance_meeting_notes(
     detail: &MeetingDetail,
     template: &NoteTemplate,
     settings: &AppSettings,
 ) -> Result<String> {
-    if settings.llm_provider == "ollama" || settings.llm_provider == "openai_compatible" {
+    if is_external_ai_provider(&settings.llm_provider) {
         return enhance_with_llm(detail, template, settings).await;
     }
 
@@ -46,7 +23,7 @@ pub async fn ask_meeting_question(
     history: &[ChatMessage],
     settings: &AppSettings,
 ) -> Result<String> {
-    if settings.llm_provider == "ollama" || settings.llm_provider == "openai_compatible" {
+    if is_external_ai_provider(&settings.llm_provider) {
         return ask_with_llm(detail, question, history, settings).await;
     }
 
@@ -109,20 +86,7 @@ Instrucciones de la plantilla ({}): {}",
         }
     );
 
-    call_openai_compatible(
-        settings,
-        vec![
-            OpenAiMessage {
-                role: "system".to_string(),
-                content: system_prompt,
-            },
-            OpenAiMessage {
-                role: "user".to_string(),
-                content: user_prompt,
-            },
-        ],
-    )
-    .await
+    run_ai_prompt(settings, &system_prompt, &user_prompt, &[], 0.25).await
 }
 
 async fn ask_with_llm(
@@ -144,73 +108,7 @@ async fn ask_with_llm(
         )
     };
 
-    let mut msgs = vec![OpenAiMessage {
-        role: "system".to_string(),
-        content: system_prompt,
-    }];
-    for h in history.iter().rev().take(6).rev() {
-        msgs.push(OpenAiMessage {
-            role: h.role.clone(),
-            content: h.content.clone(),
-        });
-    }
-    msgs.push(OpenAiMessage {
-        role: "user".to_string(),
-        content: question.to_string(),
-    });
-
-    call_openai_compatible(settings, msgs).await
-}
-
-async fn call_openai_compatible(
-    settings: &AppSettings,
-    messages: Vec<OpenAiMessage>,
-) -> Result<String> {
-    let base = settings.llm_base_url.trim_end_matches('/');
-    let url = format!("{}/chat/completions", base);
-
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(90))
-        .build()?;
-
-    let mut req = client.post(&url).json(&OpenAiChatRequest {
-        model: settings.llm_model.clone(),
-        messages,
-        temperature: 0.25,
-    });
-
-    if !settings.llm_api_key.trim().is_empty() {
-        req = req.bearer_auth(settings.llm_api_key.trim());
-    }
-
-    let resp = req.send().await.with_context(|| {
-        format!(
-            "No se pudo conectar con el servidor LLM en {}. Verifica que Ollama/LM Studio este activo o cambia al motor local integrado en Ajustes.",
-            url
-        )
-    })?;
-
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
-        return Err(anyhow!(
-            "El servidor LLM devolvio error HTTP {}: {}",
-            status,
-            body
-        ));
-    }
-
-    let parsed: OpenAiChatResponse = resp
-        .json()
-        .await
-        .context("Respuesta invalida del servidor LLM")?;
-
-    parsed
-        .choices
-        .into_iter()
-        .next()
-        .map(|c| c.message.content.trim().to_string())
-        .ok_or_else(|| anyhow!("El servidor LLM no devolvio ningun contenido"))
+    run_ai_prompt(settings, &system_prompt, question, history, 0.2).await
 }
 
 fn format_transcript_for_prompt(segments: &[TranscriptSegment]) -> String {

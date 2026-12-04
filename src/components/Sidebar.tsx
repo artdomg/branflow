@@ -1,5 +1,6 @@
 import React, { useMemo } from "react";
 import {
+  Calendar,
   Folder,
   Mic,
   Moon,
@@ -10,7 +11,12 @@ import {
   Sun,
   X,
 } from "lucide-react";
-import type { ActiveCallApp, MeetingSummary } from "../types";
+import type {
+  ActiveCallApp,
+  CalendarEvent,
+  CalendarStatus,
+  MeetingSummary,
+} from "../types";
 import {
   dateGroupKey,
   formatDurationShort,
@@ -28,12 +34,16 @@ interface SidebarProps {
   searchQuery: string;
   recordingMeetingId: string | null;
   activeCallApps: ActiveCallApp[];
+  upcomingEvents: CalendarEvent[];
+  calendarStatus: CalendarStatus | null;
   whisperReady: boolean;
   theme: string;
   searchInputRef: React.RefObject<HTMLInputElement | null>;
   onSelectMeeting: (id: string) => void;
   onCreateMeeting: () => void;
   onRecordDetectedCall: (app: ActiveCallApp) => void;
+  onRecordCalendarEvent: (ev: CalendarEvent) => void;
+  onConnectCalendar: () => void;
   onChangeFolder: (folder: string) => void;
   onChangeSearch: (q: string) => void;
   onOpenSettings: () => void;
@@ -51,12 +61,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
   searchQuery,
   recordingMeetingId,
   activeCallApps,
+  upcomingEvents,
+  calendarStatus,
   whisperReady,
   theme,
   searchInputRef,
   onSelectMeeting,
   onCreateMeeting,
   onRecordDetectedCall,
+  onRecordCalendarEvent,
+  onConnectCalendar,
   onChangeFolder,
   onChangeSearch,
   onOpenSettings,
@@ -88,6 +102,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
   }, [meetings, locale]);
 
   const primaryDetectedCall = activeCallApps[0] ?? null;
+  const nextCalendarEvent = upcomingEvents[0] ?? null;
+  const showCalendarConnect =
+    !nextCalendarEvent &&
+    calendarStatus?.enabled &&
+    calendarStatus?.permission === "not_determined";
+
+  const nextEventTime = nextCalendarEvent
+    ? new Intl.DateTimeFormat(locale === "en" ? "en-US" : "es-ES", {
+        hour: "2-digit",
+        minute: "2-digit",
+      }).format(new Date(nextCalendarEvent.startEpoch * 1000))
+    : "";
 
   return (
     <aside className="flex h-full w-full flex-col border-r border-[var(--border)] bg-[var(--bg-sidebar)] select-none">
@@ -159,6 +185,50 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </button>
           </div>
         </div>
+      )}
+
+      {/* Next Calendar Meeting / One-Click Calendar Connect */}
+      {nextCalendarEvent && !recordingMeetingId && (
+        <div className="mx-3 mb-2.5 rounded-lg border border-[var(--border)] bg-[var(--bg-surface)] p-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 text-[0.75rem] font-medium text-[var(--text-muted)] tabular-nums">
+                <Calendar className="h-3 w-3 shrink-0 text-[var(--accent)]" />
+                <span className="truncate">
+                  {nextEventTime} · {t.sidebarUpcomingHeading}
+                </span>
+              </div>
+              <div className="mt-0.5 truncate text-scale-sm font-medium text-[var(--text-primary)]">
+                {nextCalendarEvent.title}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => onRecordCalendarEvent(nextCalendarEvent)}
+              className="cn-transition shrink-0 rounded-md border border-[var(--border)] bg-[var(--bg-canvas)] px-2 py-1 text-scale-sm font-medium text-[var(--text-primary)] hover:border-[var(--accent)] hover:text-[var(--accent)] cursor-pointer"
+            >
+              {t.record}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {showCalendarConnect && !recordingMeetingId && (
+        <button
+          type="button"
+          onClick={onConnectCalendar}
+          className="cn-transition mx-3 mb-2.5 flex items-center gap-2 rounded-lg border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-2 text-left hover:border-[var(--accent)] cursor-pointer"
+        >
+          <Calendar className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+          <div className="min-w-0">
+            <div className="truncate text-scale-sm font-medium text-[var(--text-primary)]">
+              {t.sidebarConnectCalendar}
+            </div>
+            <div className="truncate text-[0.75rem] text-[var(--text-muted)]">
+              {t.sidebarConnectCalendarHint}
+            </div>
+          </div>
+        </button>
       )}
 
       {/* Search & Folder filter */}

@@ -42,7 +42,53 @@ export const MESSAGES = {
     notesViewAria: "Vista de notas",
     tabRaw: "Mis notas",
     tabEnhanced: "Mejoradas",
+    tabActions: (n: number) => (n > 0 ? `Action Items (${n})` : "Action Items"),
     tabSplit: "Dividida",
+    extractActionsDock: "Extraer acciones",
+    postRecordingPrompt:
+      "Grabación finalizada. Analiza la transcripción para extraer action items y convertirlos en tickets.",
+    dismissBanner: "Ocultar",
+    actionsFilterAll: "Todas",
+    actionsFilterPending: "Por revisar",
+    actionsFilterApproved: "Aprobadas",
+    actionsFilterCreated: "Tickets",
+    actionSplit: "Separar",
+    actionSplitTitle: "Dividir este action item en dos tickets independientes",
+    actionMergeSelected: (n: number) => `Fusionar (${n})`,
+    actionMergeTitle: "Combinar los action items seleccionados en un solo ticket",
+    actionJumpToQuote: "Ver en transcripción",
+    actionEngineLabel: "Motor de análisis",
+    aiClaudeCli: "Claude Code",
+    aiCodexCli: "Codex CLI",
+    aiAgyCli: "Antigravity (agy)",
+    aiOpencodeCli: "OpenCode",
+    aiGeminiCli: "Gemini CLI",
+    aiCliDetected: "Detectado en tu equipo",
+    aiCliNotFound: "No instalado",
+    aiCliDesc:
+      "Usa tus CLIs locales de IA (Claude Code, Codex, Antigravity, OpenCode o Gemini) para analizar toda la conversación sin API keys manuales.",
+    aiCliSectionTitle: "CLIs de IA locales",
+    aiCliSectionHelp:
+      "Configura y verifica cualquiera de tus herramientas locales autenticadas. BranFlow las usa para extraer action items, mejorar notas y responder preguntas.",
+    aiOtherEnginesTitle: "Otros motores",
+    aiCliActiveBadge: "Activo",
+    aiCliUseEngine: "Usar",
+    aiCliVerify: "Verificar",
+    aiCliVerifying: "Verificando...",
+    aiCliConfigure: "Configurar",
+    aiCliHideConfig: "Ocultar",
+    aiCliRefreshList: "Volver a detectar",
+    aiCliBinaryLabel: "Binario o ruta personalizada (opcional)",
+    aiCliModelLabel: "Modelo (opcional)",
+    aiCliExtraArgsLabel: "Argumentos extra (opcional)",
+    aiCliVerifyOk: (ms: number, reply: string) =>
+      `Verificado (${ms} ms) · Respuesta: «${reply}»`,
+    toastExtractedWithEngine: (added: number, engine: string) =>
+      added > 0
+        ? `Se extrajeron ${added} action items con ${engine}.`
+        : `Análisis completo (${engine}): no se encontraron nuevos action items.`,
+    toastActionSplit: "Action item dividido en 2 para revisión.",
+    toastActionsMerged: "Action items fusionados en un solo ticket.",
     saving: "Guardando...",
     saved: "Guardado",
     copyMarkdownTitle: "Copiar nota en Markdown",
@@ -117,6 +163,22 @@ export const MESSAGES = {
     actionStatusPending: "Por revisar",
     actionStatusApproved: "Aprobada",
     actionStatusCreated: "Ticket creado",
+    bulkSelectAll: "Seleccionar todo",
+    bulkSelectedCount: (n: number) =>
+      n === 1 ? "1 seleccionada" : `${n} seleccionadas`,
+    bulkClearSelection: "Limpiar",
+    bulkApprove: "Aprobar",
+    bulkMarkPending: "Por revisar",
+    bulkAssignPlaceholder: "Asignar a...",
+    bulkPriorityPlaceholder: "Prioridad...",
+    bulkAddLabelPlaceholder: "Etiqueta...",
+    bulkAddLabelBtn: "Etiquetar",
+    bulkDelete: (n: number) => `Eliminar (${n})`,
+    bulkSelectItemAria: "Seleccionar action item",
+    toastBulkUpdated: (n: number) =>
+      `Se actualizaron ${n} action ${n === 1 ? "item" : "items"}.`,
+    toastBulkDeleted: (n: number) =>
+      `Se eliminaron ${n} action ${n === 1 ? "item" : "items"}.`,
     actionBatchSelected: (n: number) =>
       `${n} ${n === 1 ? "aprobada" : "aprobadas"}`,
     actionBatchCreate: (n: number) =>
@@ -149,18 +211,33 @@ export const MESSAGES = {
     // Integrations settings
     settingsTabIntegrations: "Integraciones",
     integrationsIntro:
-      "Conecta tus gestores de tickets para publicar action items revisados directamente desde cada llamada.",
+      "Conecta tus proveedores usando tu CLI local o servidores MCP, sin copiar access tokens. El repositorio o proyecto se elige en cada conversación.",
+    integrationsTransportLabel: "Modo de conexión",
     integrationsTestConnection: "Probar conexión",
     integrationsTesting: "Probando...",
     integrationsConnectedAs: (name: string, detail: string) =>
       detail ? `Conectado como ${name} (${detail})` : `Conectado como ${name}`,
-    integrationsDefaultTarget: "Destino predeterminado",
-    integrationsSelectTarget: "Seleccionar destino...",
+    integrationsSelectTarget: "Seleccionar repositorio o proyecto...",
     integrationsDefaultLabels: "Etiquetas predeterminadas (opcional)",
     integrationsDefaultLabelsPlaceholder: "branflow, meeting",
     integrationsEnabledLabel: "Habilitado",
     integrationsFutureNote:
-      "Arquitectura lista para añadir nuevos proveedores (Jira, Notion, Asana, etc.) sin cambios en el flujo de revisión.",
+      "Arquitectura basada en CLI y MCP lista para sumar nuevos proveedores (Jira, Notion, Asana, etc.) sin cambios en el flujo de revisión.",
+    linkProjectAction: "Vincular repo / proyecto",
+    linkProjectTitle: "Repositorio o proyecto de esta conversación",
+    linkProjectSubtitle:
+      "Asocia esta llamada a un repositorio de GitHub o un equipo/proyecto de Linear para crear tickets en un clic.",
+    linkProjectSearchPlaceholder: "Filtrar repositorios o proyectos...",
+    linkProjectUnlink: "Quitar vínculo",
+    linkProjectEmpty: "No se encontraron repositorios o proyectos.",
+    linkProjectManualHint: "Usar destino manual",
+    linkProjectAlsoBind: "Vincular este destino a esta conversación",
+    linkProjectConfigureProvider: "Configurar proveedor",
+    linkProjectLinkedToast: (name: string) => `Conversación vinculada a ${name}.`,
+    linkProjectUnlinkedToast: "Vínculo de proyecto eliminado.",
+    targetKindRepo: "Repo",
+    targetKindTeam: "Equipo",
+    targetKindProject: "Proyecto",
     toastExtractedActions: (added: number) =>
       added > 0
         ? `Se extrajeron ${added} action items para revisión.`
@@ -217,7 +294,7 @@ export const MESSAGES = {
     settingsTabGeneral: "General",
     settingsTabAudio: "Audio y voces",
     settingsTabWhisper: "Whisper local",
-    settingsTabAi: "Mejora de notas",
+    settingsTabAi: "IA y CLIs",
     uiLanguageLabel: "Idioma de la interfaz",
     uiLanguageHelp: "Cambia el idioma de botones, menús y resúmenes locales.",
     appearanceLabel: "Apariencia",
@@ -250,7 +327,7 @@ export const MESSAGES = {
       "Modelos Whisper acelerados por Metal (100% offline)",
     modelReady: "Listo",
     download: "Descargar",
-    aiEngineLabel: "Motor para «Mejorar notas» y «Preguntar»",
+    aiEngineLabel: "Motor de IA (Action Items, Mejorar notas y Preguntar)",
     aiLocalBuiltin: "Local integrado",
     aiOllama: "Ollama (local)",
     aiOpenaiCompatible: "API compatible",
@@ -262,6 +339,56 @@ export const MESSAGES = {
     modelLabel: "Modelo",
     apiKeyLabel: "Clave API (opcional para servidores locales)",
     saveChanges: "Guardar cambios",
+
+    // Tray & Calendar detection
+    closeToTrayTitle: "Mantener en la barra de menú al cerrar",
+    closeToTrayBody:
+      "Cerrar la ventana envía BranFlow a la barra de menú para seguir detectando reuniones en segundo plano.",
+    settingsTabCalendar: "Calendario",
+    calendarIntro:
+      "Detecta reuniones próximas en tu calendario de macOS (iCloud, Google Calendar o Exchange sincronizados) y pregunta si quieres grabarlas.",
+    calendarEnableTitle: "Detectar reuniones del calendario",
+    calendarEnableBody:
+      "Muestra un aviso flotante cuando esté por iniciar una reunión para comenzar a grabar en un clic.",
+    calendarPermissionLabel: "Calendario de macOS",
+    calendarPermAuthorized: "Conectado",
+    calendarPermNotDetermined: "Pendiente de permiso",
+    calendarPermDenied: "Acceso denegado",
+    calendarPermUnsupported: "No disponible en esta plataforma",
+    calendarRequestPermission: "Conectar calendario",
+    calendarOpenMacPrivacy: "Abrir Privacidad de macOS",
+    calendarSyncNow: "Sincronizar ahora",
+    calendarLeadTimeLabel: "Avisar antes de iniciar",
+    calendarLeadOption: (mins: number) =>
+      mins === 0 ? "Al momento de iniciar" : `${mins} min antes`,
+    calendarTimeoutLabel: "Ocultar aviso automáticamente si no respondes",
+    calendarTimeoutOption: (secs: number) => `Después de ${secs} segundos`,
+    calendarOnlyMeetingsTitle: "Solo eventos con enlace de llamada o invitados",
+    calendarOnlyMeetingsBody:
+      "Omite bloques personales sin invitados ni enlace de Google Meet, Zoom o Teams.",
+    calendarIcsLabel: "URLs de calendario ICS opcionales (una por línea)",
+    calendarIcsHelp:
+      "Útil si usas Google Calendar u Outlook solo en el navegador sin sincronizarlo con Calendario de macOS.",
+    calendarIcsPlaceholder: "https://calendar.google.com/calendar/ical/.../basic.ics",
+    calendarTestPrompt: "Probar aviso flotante",
+    calendarUpcomingCount: (n: number) =>
+      n === 0
+        ? "Sin reuniones próximas en las siguientes 24 h"
+        : `${n} ${n === 1 ? "reunión próxima" : "reuniones próximas"} en 24 h`,
+    sidebarUpcomingHeading: "Próxima reunión",
+    sidebarConnectCalendar: "Conectar calendario",
+    sidebarConnectCalendarHint: "Detecta tus reuniones y avisa para grabar",
+    promptEyebrow: "Reunión en tu calendario",
+    promptStartsInMins: (m: number) =>
+      m <= 0 ? "Empieza ahora" : m === 1 ? "Empieza en 1 min" : `Empieza en ${m} min`,
+    promptInProgress: "En curso",
+    promptQuestion: "¿Quieres grabar y transcribir esta llamada?",
+    promptRecordCta: "Grabar llamada",
+    promptDismissCta: "Ignorar",
+    promptAutoCloseSecs: (s: number) => `Se oculta en ${s}s`,
+    promptPausedOnHover: "Pausado",
+    toastCalendarStarted: (title: string) => `Grabando «${title}» desde tu calendario.`,
+    toastCalendarTestShown: "Mostrando aviso de prueba en la esquina superior derecha.",
 
     // Toasts & runtime notices
     toastLoadError: (e: string) => `No se pudo cargar la nota: ${e}`,
@@ -365,7 +492,53 @@ export const MESSAGES = {
     notesViewAria: "Notes view",
     tabRaw: "My notes",
     tabEnhanced: "Enhanced",
+    tabActions: (n: number) => (n > 0 ? `Action Items (${n})` : "Action Items"),
     tabSplit: "Split",
+    extractActionsDock: "Extract actions",
+    postRecordingPrompt:
+      "Recording finished. Analyze the transcript to extract action items and ship tickets.",
+    dismissBanner: "Dismiss",
+    actionsFilterAll: "All",
+    actionsFilterPending: "To review",
+    actionsFilterApproved: "Approved",
+    actionsFilterCreated: "Tickets",
+    actionSplit: "Split",
+    actionSplitTitle: "Split this action item into two separate tickets",
+    actionMergeSelected: (n: number) => `Merge (${n})`,
+    actionMergeTitle: "Merge selected action items into a single ticket",
+    actionJumpToQuote: "Jump to transcript",
+    actionEngineLabel: "Analysis engine",
+    aiClaudeCli: "Claude Code",
+    aiCodexCli: "Codex CLI",
+    aiAgyCli: "Antigravity (agy)",
+    aiOpencodeCli: "OpenCode",
+    aiGeminiCli: "Gemini CLI",
+    aiCliDetected: "Detected on your Mac",
+    aiCliNotFound: "Not installed",
+    aiCliDesc:
+      "Uses your local AI CLIs (Claude Code, Codex, Antigravity, OpenCode, or Gemini) to analyze calls with no manual API keys.",
+    aiCliSectionTitle: "Local AI CLIs",
+    aiCliSectionHelp:
+      "Configure and verify your locally authenticated CLI tools. BranFlow uses the active engine for Action Items, Enhance notes, and Ask.",
+    aiOtherEnginesTitle: "Other engines",
+    aiCliActiveBadge: "Active",
+    aiCliUseEngine: "Use",
+    aiCliVerify: "Verify",
+    aiCliVerifying: "Verifying...",
+    aiCliConfigure: "Configure",
+    aiCliHideConfig: "Hide",
+    aiCliRefreshList: "Re-scan CLIs",
+    aiCliBinaryLabel: "Custom binary or path (optional)",
+    aiCliModelLabel: "Model (optional)",
+    aiCliExtraArgsLabel: "Extra CLI arguments (optional)",
+    aiCliVerifyOk: (ms: number, reply: string) =>
+      `Verified (${ms} ms) · Reply: “${reply}”`,
+    toastExtractedWithEngine: (added: number, engine: string) =>
+      added > 0
+        ? `Extracted ${added} action items using ${engine}.`
+        : `Analysis complete (${engine}): no new action items found.`,
+    toastActionSplit: "Action item split into 2 items for review.",
+    toastActionsMerged: "Merged selected action items into a single ticket.",
     saving: "Saving...",
     saved: "Saved",
     copyMarkdownTitle: "Copy note as Markdown",
@@ -439,6 +612,22 @@ export const MESSAGES = {
     actionStatusPending: "To review",
     actionStatusApproved: "Approved",
     actionStatusCreated: "Ticket created",
+    bulkSelectAll: "Select all",
+    bulkSelectedCount: (n: number) =>
+      n === 1 ? "1 selected" : `${n} selected`,
+    bulkClearSelection: "Clear",
+    bulkApprove: "Approve",
+    bulkMarkPending: "To review",
+    bulkAssignPlaceholder: "Assign to...",
+    bulkPriorityPlaceholder: "Priority...",
+    bulkAddLabelPlaceholder: "Label...",
+    bulkAddLabelBtn: "Tag",
+    bulkDelete: (n: number) => `Delete (${n})`,
+    bulkSelectItemAria: "Select action item",
+    toastBulkUpdated: (n: number) =>
+      `Updated ${n} action ${n === 1 ? "item" : "items"}.`,
+    toastBulkDeleted: (n: number) =>
+      `Deleted ${n} action ${n === 1 ? "item" : "items"}.`,
     actionBatchSelected: (n: number) => `${n} approved`,
     actionBatchCreate: (n: number) =>
       `Create ${n} ${n === 1 ? "ticket" : "tickets"}`,
@@ -470,18 +659,33 @@ export const MESSAGES = {
     // Integrations settings
     settingsTabIntegrations: "Integrations",
     integrationsIntro:
-      "Connect your issue trackers to publish reviewed action items directly from any call.",
+      "Connect your providers using local CLIs or MCP servers, with no manual access tokens. You pick the repository or project per conversation.",
+    integrationsTransportLabel: "Connection mode",
     integrationsTestConnection: "Test connection",
     integrationsTesting: "Testing...",
     integrationsConnectedAs: (name: string, detail: string) =>
       detail ? `Connected as ${name} (${detail})` : `Connected as ${name}`,
-    integrationsDefaultTarget: "Default destination",
-    integrationsSelectTarget: "Select destination...",
+    integrationsSelectTarget: "Select repository or project...",
     integrationsDefaultLabels: "Default labels (optional)",
     integrationsDefaultLabelsPlaceholder: "branflow, meeting",
     integrationsEnabledLabel: "Enabled",
     integrationsFutureNote:
-      "Extensible provider architecture ready for future trackers (Jira, Notion, Asana, etc.) without changing the review flow.",
+      "CLI & MCP provider architecture ready for future trackers (Jira, Notion, Asana, etc.) without changing the review flow.",
+    linkProjectAction: "Link repo / project",
+    linkProjectTitle: "Repository or project for this conversation",
+    linkProjectSubtitle:
+      "Bind this call to a GitHub repository or a Linear team/project to create tickets in one click.",
+    linkProjectSearchPlaceholder: "Filter repositories or projects...",
+    linkProjectUnlink: "Unlink",
+    linkProjectEmpty: "No repositories or projects found.",
+    linkProjectManualHint: "Use manual target",
+    linkProjectAlsoBind: "Link this destination to this conversation",
+    linkProjectConfigureProvider: "Configure provider",
+    linkProjectLinkedToast: (name: string) => `Conversation linked to ${name}.`,
+    linkProjectUnlinkedToast: "Project link removed.",
+    targetKindRepo: "Repo",
+    targetKindTeam: "Team",
+    targetKindProject: "Project",
     toastExtractedActions: (added: number) =>
       added > 0
         ? `Extracted ${added} action items for review.`
@@ -536,7 +740,7 @@ export const MESSAGES = {
     settingsTabGeneral: "General",
     settingsTabAudio: "Audio & voices",
     settingsTabWhisper: "Local Whisper",
-    settingsTabAi: "Note enhancement",
+    settingsTabAi: "AI & CLIs",
     uiLanguageLabel: "Interface language",
     uiLanguageHelp: "Changes the language of menus, buttons, and local summaries.",
     appearanceLabel: "Appearance",
@@ -567,7 +771,7 @@ export const MESSAGES = {
     whisperModelsLabel: "Metal-accelerated Whisper models (100% offline)",
     modelReady: "Ready",
     download: "Download",
-    aiEngineLabel: "Engine for «Enhance notes» and «Ask»",
+    aiEngineLabel: "AI engine (Action Items, Enhance notes & Ask)",
     aiLocalBuiltin: "Built-in local",
     aiOllama: "Ollama (local)",
     aiOpenaiCompatible: "Compatible API",
@@ -579,6 +783,56 @@ export const MESSAGES = {
     modelLabel: "Model",
     apiKeyLabel: "API key (optional for local servers)",
     saveChanges: "Save changes",
+
+    // Tray & Calendar detection
+    closeToTrayTitle: "Keep running in menu bar when closing window",
+    closeToTrayBody:
+      "Closing the window hides BranFlow to the menu bar tray so calendar detection keeps running in the background.",
+    settingsTabCalendar: "Calendar",
+    calendarIntro:
+      "Detects upcoming meetings from macOS Calendar (synced iCloud, Google Calendar, or Exchange accounts) and asks if you want to record.",
+    calendarEnableTitle: "Detect calendar meetings",
+    calendarEnableBody:
+      "Shows a floating prompt right before a meeting starts so you can start recording in one click.",
+    calendarPermissionLabel: "macOS Calendar",
+    calendarPermAuthorized: "Connected",
+    calendarPermNotDetermined: "Permission needed",
+    calendarPermDenied: "Access denied",
+    calendarPermUnsupported: "Unavailable on this platform",
+    calendarRequestPermission: "Connect calendar",
+    calendarOpenMacPrivacy: "Open macOS Privacy",
+    calendarSyncNow: "Sync now",
+    calendarLeadTimeLabel: "Prompt before meeting starts",
+    calendarLeadOption: (mins: number) =>
+      mins === 0 ? "Right at start time" : `${mins} min before`,
+    calendarTimeoutLabel: "Auto-dismiss prompt if unanswered",
+    calendarTimeoutOption: (secs: number) => `After ${secs} seconds`,
+    calendarOnlyMeetingsTitle: "Only events with video link or attendees",
+    calendarOnlyMeetingsBody:
+      "Skips solo calendar blocks without attendees or a Google Meet, Zoom, or Teams link.",
+    calendarIcsLabel: "Optional ICS calendar URLs (one per line)",
+    calendarIcsHelp:
+      "Helpful if you use Google Calendar or Outlook in the browser without syncing it to macOS Calendar.",
+    calendarIcsPlaceholder: "https://calendar.google.com/calendar/ical/.../basic.ics",
+    calendarTestPrompt: "Test floating prompt",
+    calendarUpcomingCount: (n: number) =>
+      n === 0
+        ? "No upcoming meetings in the next 24h"
+        : `${n} upcoming ${n === 1 ? "meeting" : "meetings"} in 24h`,
+    sidebarUpcomingHeading: "Up next",
+    sidebarConnectCalendar: "Connect calendar",
+    sidebarConnectCalendarHint: "Detect meetings and prompt to record",
+    promptEyebrow: "Calendar meeting",
+    promptStartsInMins: (m: number) =>
+      m <= 0 ? "Starting now" : m === 1 ? "Starts in 1 min" : `Starts in ${m} min`,
+    promptInProgress: "In progress",
+    promptQuestion: "Would you like to record and transcribe this call?",
+    promptRecordCta: "Record call",
+    promptDismissCta: "Ignore",
+    promptAutoCloseSecs: (s: number) => `Closes in ${s}s`,
+    promptPausedOnHover: "Paused",
+    toastCalendarStarted: (title: string) => `Recording “${title}” from your calendar.`,
+    toastCalendarTestShown: "Showing test prompt in the top-right corner.",
 
     // Toasts & runtime notices
     toastLoadError: (e: string) => `Could not load note: ${e}`,

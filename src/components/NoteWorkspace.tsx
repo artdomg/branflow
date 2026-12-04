@@ -1,9 +1,11 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useState } from "react";
 import {
   Check,
   Copy,
   Download,
+  FolderGit2,
   Globe,
+  ListChecks,
   Loader2,
   Menu,
   Mic,
@@ -14,12 +16,18 @@ import {
   Square,
   Trash2,
   Volume2,
+  X,
 } from "lucide-react";
 import type {
+  ActionItem,
+  AiCliProviderInfo,
   AudioLevelsEvent,
+  BulkUpdateActionItemsPayload,
   MeetingDetail,
   NoteTemplate,
   RecordingStatus,
+  SystemDiagnostics,
+  UpdateActionItemPayload,
 } from "../types";
 import {
   formatDuration,
@@ -30,18 +38,28 @@ import {
 import { isTauriRuntime } from "../lib/api";
 import { useI18n } from "../lib/i18n";
 import { MarkdownView } from "./MarkdownView";
+import { ActionItemsView } from "./ActionItemsView";
 
-type NoteViewMode = "raw" | "enhanced" | "split";
+export type NoteViewMode = "raw" | "enhanced" | "actions" | "split";
 
 interface NoteWorkspaceProps {
   detail: MeetingDetail | null;
+  viewMode: NoteViewMode;
+  onChangeViewMode: (mode: NoteViewMode) => void;
   templates: NoteTemplate[];
   defaultLanguage: string;
+  activeAiEngine: string;
+  diagnostics: SystemDiagnostics | null;
+  aiCliProviders: AiCliProviderInfo[];
   recordingStatus: RecordingStatus;
   audioLevels: AudioLevelsEvent | null;
   isEnhancing: boolean;
+  isExtractingActions: boolean;
+  showPostRecordingBanner: boolean;
   saveState: "saved" | "saving";
   drawerOpen: boolean;
+  onDismissPostRecordingBanner: () => void;
+  onChangeAiEngine: (engine: string) => void;
   onUpdateField: (patch: {
     title?: string;
     rawNotes?: string;
@@ -49,13 +67,30 @@ interface NoteWorkspaceProps {
     platform?: string;
     folder?: string;
     language?: string;
+    projectProvider?: string;
+    projectTargetId?: string;
+    projectTargetName?: string;
     templateId?: string;
   }) => void;
+  onOpenProjectPicker: () => void;
   onDeleteMeeting: () => void;
   onStartRecording: () => void;
   onTogglePause: () => void;
   onStopRecording: () => void;
   onEnhanceNotes: (templateId: string) => void;
+  onExtractActions: (engineOverride?: string) => Promise<void>;
+  onAddManualAction: () => Promise<void>;
+  onUpdateActionItem: (payload: UpdateActionItemPayload) => Promise<void>;
+  onBulkUpdateActionItems: (
+    payload: BulkUpdateActionItemsPayload
+  ) => Promise<void>;
+  onBulkDeleteActionItems: (ids: string[]) => Promise<void>;
+  onSplitActionItem: (id: string) => Promise<void>;
+  onMergeActionItems: (ids: string[]) => Promise<void>;
+  onDeleteActionItem: (id: string) => Promise<void>;
+  onOpenTicketModal: (items: ActionItem[]) => void;
+  onOpenTicketUrl: (url: string) => void;
+  onJumpToSegment: (segmentId: string) => void;
   onExportMarkdown: () => Promise<string>;
   onToggleDrawer: () => void;
   onOpenMobileSidebar: () => void;
@@ -65,19 +100,40 @@ interface NoteWorkspaceProps {
 
 export const NoteWorkspace: React.FC<NoteWorkspaceProps> = ({
   detail,
+  viewMode,
+  onChangeViewMode,
   templates,
   defaultLanguage,
+  activeAiEngine,
+  diagnostics,
+  aiCliProviders,
   recordingStatus,
   audioLevels,
   isEnhancing,
+  isExtractingActions,
+  showPostRecordingBanner,
   saveState,
   drawerOpen,
+  onDismissPostRecordingBanner,
+  onChangeAiEngine,
   onUpdateField,
+  onOpenProjectPicker,
   onDeleteMeeting,
   onStartRecording,
   onTogglePause,
   onStopRecording,
   onEnhanceNotes,
+  onExtractActions,
+  onAddManualAction,
+  onUpdateActionItem,
+  onBulkUpdateActionItems,
+  onBulkDeleteActionItems,
+  onSplitActionItem,
+  onMergeActionItems,
+  onDeleteActionItem,
+  onOpenTicketModal,
+  onOpenTicketUrl,
+  onJumpToSegment,
   onExportMarkdown,
   onToggleDrawer,
   onOpenMobileSidebar,
@@ -85,26 +141,8 @@ export const NoteWorkspace: React.FC<NoteWorkspaceProps> = ({
   onCreateMeeting,
 }) => {
   const { locale, t } = useI18n();
-  const [viewMode, setViewMode] = useState<NoteViewMode>("raw");
   const [editingEnhanced, setEditingEnhanced] = useState(false);
   const [copied, setCopied] = useState(false);
-  const prevMeetingId = useRef<string | null>(null);
-
-  useEffect(() => {
-    if (!detail) return;
-    if (prevMeetingId.current !== detail.meeting.id) {
-      prevMeetingId.current = detail.meeting.id;
-      setEditingEnhanced(false);
-      if (
-        detail.meeting.enhancedNotes.trim().length > 0 &&
-        detail.meeting.status === "completed"
-      ) {
-        setViewMode("enhanced");
-      } else {
-        setViewMode("raw");
-      }
-    }
-  }, [detail]);
 
   if (!detail) {
     return (
@@ -126,7 +164,7 @@ export const NoteWorkspace: React.FC<NoteWorkspaceProps> = ({
     );
   }
 
-  const { meeting, speakers, segments } = detail;
+  const { meeting, speakers, segments, actionItems } = detail;
   const platforms = getPlatforms(locale);
   const isRecordingThis =
     recordingStatus.isRecording && recordingStatus.meetingId === meeting.id;
@@ -210,8 +248,13 @@ export const NoteWorkspace: React.FC<NoteWorkspaceProps> = ({
 
   const handleRunEnhance = () => {
     onEnhanceNotes(meeting.templateId || "executive_summary");
-    setViewMode("enhanced");
+    onChangeViewMode("enhanced");
     setEditingEnhanced(false);
+  };
+
+  const handleDockExtractActions = () => {
+    onChangeViewMode("actions");
+    void onExtractActions(activeAiEngine);
   };
 
   return (
@@ -233,16 +276,17 @@ export const NoteWorkspace: React.FC<NoteWorkspaceProps> = ({
             <Menu className="h-4 w-4" />
           </button>
 
-          {/* Segmented view control */}
+          {/* Primary Segmented View Switcher: My notes | Enhanced | Action Items (N) | Split */}
           <div
             role="tablist"
             aria-label={t.notesViewAria}
-            className="inline-flex shrink-0 rounded-lg bg-[var(--bg-subtle)] p-0.5 text-scale-sm"
+            className="inline-flex min-w-0 overflow-x-auto rounded-lg bg-[var(--bg-subtle)] p-0.5 text-scale-sm"
           >
             {(
               [
                 ["raw", t.tabRaw],
                 ["enhanced", t.tabEnhanced],
+                ["actions", t.tabActions(actionItems.length)],
                 ["split", t.tabSplit],
               ] as [NoteViewMode, string][]
             ).map(([mode, label]) => {
@@ -253,7 +297,7 @@ export const NoteWorkspace: React.FC<NoteWorkspaceProps> = ({
                   type="button"
                   role="tab"
                   aria-selected={active}
-                  onClick={() => setViewMode(mode)}
+                  onClick={() => onChangeViewMode(mode)}
                   className={`cn-transition whitespace-nowrap rounded-md px-2 sm:px-2.5 py-1 font-medium cursor-pointer ${
                     active
                       ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-[0_1px_2px_rgba(0,0,0,0.06)]"
@@ -283,7 +327,9 @@ export const NoteWorkspace: React.FC<NoteWorkspaceProps> = ({
             ) : (
               <Copy className="h-4 w-4" />
             )}
-            <span className="hidden xl:inline">{copied ? t.copied : t.copy}</span>
+            <span className="hidden 2xl:inline">
+              {copied ? t.copied : t.copy}
+            </span>
           </button>
 
           <button
@@ -316,7 +362,7 @@ export const NoteWorkspace: React.FC<NoteWorkspaceProps> = ({
             }`}
           >
             <PanelRight className="h-4 w-4 shrink-0" />
-            <span className="hidden sm:inline tabular-nums">
+            <span className="hidden xl:inline tabular-nums">
               {t.transcriptCount(segments.length)}
             </span>
           </button>
@@ -327,7 +373,11 @@ export const NoteWorkspace: React.FC<NoteWorkspaceProps> = ({
       <div className="flex-1 overflow-y-auto overflow-x-hidden px-4 pb-36 pt-6 sm:px-9 sm:pt-8">
         <div
           className={`mx-auto w-full ${
-            viewMode === "split" ? "max-w-[1040px]" : "max-w-[65ch]"
+            viewMode === "split"
+              ? "max-w-[1040px]"
+              : viewMode === "actions"
+              ? "max-w-[78ch]"
+              : "max-w-[65ch]"
           }`}
         >
           {/* Editable Document H1 */}
@@ -339,7 +389,7 @@ export const NoteWorkspace: React.FC<NoteWorkspaceProps> = ({
             className="font-editorial w-full border-none bg-transparent text-[1.5rem] sm:text-[1.875rem] leading-[1.2] font-medium tracking-[-0.025em] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
           />
 
-          {/* Metadata row */}
+          {/* Metadata Row */}
           <div className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-[var(--border)] pb-4 text-scale-sm text-[var(--text-secondary)]">
             <span>{formatMeetingDate(meeting.createdAt, locale)}</span>
             <span className="text-[var(--border-strong)]">·</span>
@@ -360,7 +410,10 @@ export const NoteWorkspace: React.FC<NoteWorkspaceProps> = ({
               type="text"
               aria-label={t.folderAria}
               value={meeting.folder}
-              size={Math.max((meeting.folder || t.folderPlaceholder).length + 1, 7)}
+              size={Math.max(
+                (meeting.folder || t.folderPlaceholder).length + 1,
+                7
+              )}
               onChange={(e) => onUpdateField({ folder: e.target.value })}
               placeholder={t.folderPlaceholder}
               className="w-auto max-w-[160px] bg-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)] focus:text-[var(--text-primary)] focus:outline-none"
@@ -375,10 +428,12 @@ export const NoteWorkspace: React.FC<NoteWorkspaceProps> = ({
                 aria-label={t.recordingLangAria}
                 value={meeting.language || ""}
                 onChange={(e) => onUpdateField({ language: e.target.value })}
-                className="bg-transparent py-0.5 pl-0 pr-5 font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] focus:outline-none cursor-pointer"
+                className="bg-transparent py-0.5 pl-0 pr-6 font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] focus:outline-none cursor-pointer"
               >
                 <option value="">
-                  {t.defaultLangBadge(languageShortLabel(defaultLanguage, locale))}
+                  {t.defaultLangBadge(
+                    languageShortLabel(defaultLanguage, locale)
+                  )}
                 </option>
                 {t.languages.map((lang) => (
                   <option key={lang.id} value={lang.id}>
@@ -387,22 +442,82 @@ export const NoteWorkspace: React.FC<NoteWorkspaceProps> = ({
                 ))}
               </select>
             </label>
+            <span className="text-[var(--border-strong)]">·</span>
+            <button
+              type="button"
+              onClick={onOpenProjectPicker}
+              title={t.linkProjectTitle}
+              className={`cn-transition inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 font-medium cursor-pointer ${
+                meeting.projectTargetId
+                  ? "text-[var(--accent)] hover:bg-[var(--accent-soft)]"
+                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <FolderGit2 className="h-3.5 w-3.5 shrink-0" />
+              <span className="max-w-[210px] truncate">
+                {meeting.projectTargetId
+                  ? `${
+                      meeting.projectProvider === "github"
+                        ? "GitHub"
+                        : meeting.projectProvider === "linear"
+                        ? "Linear"
+                        : meeting.projectProvider
+                    } · ${meeting.projectTargetName || meeting.projectTargetId}`
+                  : t.linkProjectAction}
+              </span>
+            </button>
             {elapsedSecs > 0 && (
               <>
                 <span className="text-[var(--border-strong)]">·</span>
-                <span className="tabular-nums">{formatDuration(elapsedSecs)}</span>
+                <span className="tabular-nums">
+                  {formatDuration(elapsedSecs)}
+                </span>
               </>
             )}
             {speakers.length > 0 && (
               <>
                 <span className="text-[var(--border-strong)]">·</span>
                 <span>
-                  {speakers.map((s) => s.label).slice(0, 4).join(", ")}
+                  {speakers
+                    .map((s) => s.label)
+                    .slice(0, 4)
+                    .join(", ")}
                   {speakers.length > 4 ? ` +${speakers.length - 4}` : ""}
                 </span>
               </>
             )}
           </div>
+
+          {/* Post-recording prompt to immediately extract Action Items */}
+          {showPostRecordingBanner &&
+            !isRecordingThis &&
+            viewMode !== "actions" &&
+            segments.length > 0 && (
+              <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border)] bg-[var(--accent-soft)] px-4 py-2.5 text-scale-sm">
+                <span className="text-[var(--text-primary)]">
+                  {t.postRecordingPrompt}
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={isExtractingActions}
+                    onClick={handleDockExtractActions}
+                    className="cn-transition inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 py-1 font-medium text-[var(--accent-ink)] hover:bg-[var(--accent-hover)] cursor-pointer"
+                  >
+                    <ListChecks className="h-3.5 w-3.5" />
+                    <span>{t.extractActionsDock}</span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={t.dismissBanner}
+                    onClick={onDismissPostRecordingBanner}
+                    className="rounded p-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
 
           {isRecordingThis && recordingStatus.warning && (
             <div className="mt-4 flex items-center justify-between gap-3 rounded-lg border border-[var(--border)] bg-[var(--bg-sidebar)] px-3.5 py-2.5 text-scale-sm text-[var(--text-secondary)]">
@@ -417,7 +532,7 @@ export const NoteWorkspace: React.FC<NoteWorkspaceProps> = ({
             </div>
           )}
 
-          {/* Editor / Enhanced Content Canvas */}
+          {/* Main Content Area */}
           <div className="mt-6">
             {viewMode === "raw" && (
               <textarea
@@ -487,6 +602,29 @@ export const NoteWorkspace: React.FC<NoteWorkspaceProps> = ({
               </div>
             )}
 
+            {viewMode === "actions" && (
+              <ActionItemsView
+                detail={detail}
+                activeEngine={activeAiEngine}
+                diagnostics={diagnostics}
+                aiCliProviders={aiCliProviders}
+                isExtracting={isExtractingActions}
+                onChangeEngine={onChangeAiEngine}
+                onExtractActions={onExtractActions}
+                onAddManualAction={onAddManualAction}
+                onUpdateActionItem={onUpdateActionItem}
+                onBulkUpdateActionItems={onBulkUpdateActionItems}
+                onBulkDeleteActionItems={onBulkDeleteActionItems}
+                onSplitActionItem={onSplitActionItem}
+                onMergeActionItems={onMergeActionItems}
+                onDeleteActionItem={onDeleteActionItem}
+                onOpenTicketModal={onOpenTicketModal}
+                onOpenTicketUrl={onOpenTicketUrl}
+                onOpenProjectPicker={onOpenProjectPicker}
+                onJumpToSegment={onJumpToSegment}
+              />
+            )}
+
             {viewMode === "split" && (
               <div className="grid grid-cols-1 gap-8 md:grid-cols-2">
                 <section className="flex flex-col">
@@ -523,7 +661,7 @@ export const NoteWorkspace: React.FC<NoteWorkspaceProps> = ({
         </div>
       </div>
 
-      {/* Soft bottom fade + Floating Dock */}
+      {/* Soft bottom fade + Floating Dock (Record | Extract Actions | Enhance Notes) */}
       <div
         className="pointer-events-none absolute inset-x-0 bottom-0 flex justify-center px-3 pb-4 pt-8"
         style={{
@@ -554,7 +692,9 @@ export const NoteWorkspace: React.FC<NoteWorkspaceProps> = ({
                   className="cn-transition flex items-center gap-1.5 whitespace-nowrap rounded-xl bg-[var(--recording)] px-3 py-1.5 text-scale-sm font-medium text-white hover:opacity-90 cursor-pointer"
                 >
                   <Square className="h-3 w-3 fill-current" />
-                  <span className="tabular-nums">{formatDuration(elapsedSecs)}</span>
+                  <span className="tabular-nums">
+                    {formatDuration(elapsedSecs)}
+                  </span>
                 </button>
 
                 <button
@@ -604,12 +744,34 @@ export const NoteWorkspace: React.FC<NoteWorkspaceProps> = ({
 
           <div className="hidden h-5 w-px bg-[var(--border)] sm:block" />
 
+          {/* Prominent Extract Action Items CTA */}
+          <button
+            type="button"
+            disabled={isExtractingActions}
+            onClick={handleDockExtractActions}
+            className="cn-transition flex items-center gap-1.5 whitespace-nowrap rounded-xl border border-[var(--border)] bg-[var(--bg-canvas)] px-3 py-1.5 text-scale-sm font-medium text-[var(--text-primary)] hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:opacity-60 cursor-pointer"
+          >
+            {isExtractingActions ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <ListChecks className="h-3.5 w-3.5" />
+            )}
+            <span>
+              {isExtractingActions
+                ? t.extractingActions
+                : t.extractActionsDock}
+            </span>
+          </button>
+
+          <div className="hidden h-5 w-px bg-[var(--border)] md:block" />
+
+          {/* Template Picker + Enhance Notes CTA */}
           <div className="flex items-center gap-2">
             <select
               aria-label={t.templateAria}
               value={meeting.templateId || "executive_summary"}
               onChange={(e) => onUpdateField({ templateId: e.target.value })}
-              className="cn-transition cn-select-compact hidden sm:block max-w-[175px] rounded-lg border border-transparent bg-[var(--bg-subtle)] text-scale-sm text-[var(--text-primary)] hover:border-[var(--border-strong)] focus:border-[var(--accent)] focus:outline-none cursor-pointer"
+              className="cn-transition cn-select-compact hidden md:block max-w-[165px] rounded-lg border border-transparent bg-[var(--bg-subtle)] text-scale-sm text-[var(--text-primary)] hover:border-[var(--border-strong)] focus:border-[var(--accent)] focus:outline-none cursor-pointer"
             >
               {templates.map((tpl) => (
                 <option key={tpl.id} value={tpl.id}>

@@ -9,6 +9,9 @@ export interface Meeting {
   platform: string;
   folder: string;
   language: string;
+  projectProvider: string;
+  projectTargetId: string;
+  projectTargetName: string;
   rawNotes: string;
   enhancedNotes: string;
   templateId: string;
@@ -97,15 +100,27 @@ export interface UpdateActionItemPayload {
   status?: string;
 }
 
-export interface ProviderFieldDef {
-  key: string;
+export interface BulkUpdateActionItemsPayload {
+  meetingId: string;
+  ids: string[];
+  assignee?: string;
+  priority?: string;
+  status?: string;
+  addLabels?: string[];
+}
+
+export interface ProviderTransportDef {
+  id: "cli" | "mcp" | string;
   labelEs: string;
   labelEn: string;
-  placeholder: string;
-  secret: boolean;
-  required: boolean;
-  helpEs: string;
-  helpEn: string;
+  descriptionEs: string;
+  descriptionEn: string;
+  commandLabelEs: string;
+  commandLabelEn: string;
+  defaultCommand: string;
+  available: boolean;
+  detectedHintEs: string;
+  detectedHintEn: string;
 }
 
 export interface ProviderMetadata {
@@ -118,20 +133,23 @@ export interface ProviderMetadata {
   targetLabelEs: string;
   targetLabelEn: string;
   targetPlaceholder: string;
-  fields: ProviderFieldDef[];
+  defaultTransport: string;
+  transports: ProviderTransportDef[];
 }
 
 export interface ProviderConfig {
   providerId: string;
   enabled: boolean;
-  credentials: Record<string, string>;
-  defaultTargetId: string;
-  defaultTargetName: string;
+  transport: "cli" | "mcp" | string;
+  cliCommand: string;
+  mcpCommand: string;
   defaultLabels: string[];
+  credentials?: Record<string, string>;
 }
 
 export interface ProviderConnectionInfo {
   connected: boolean;
+  transportUsed: string;
   accountName: string;
   accountDetail: string;
 }
@@ -139,7 +157,16 @@ export interface ProviderConnectionInfo {
 export interface ProviderTarget {
   id: string;
   name: string;
+  kind: "repo" | "team" | "project" | string;
+  group: string | null;
   key: string | null;
+}
+
+export interface ExtractActionsResponse {
+  actionItems: ActionItem[];
+  addedCount: number;
+  engineUsed: string;
+  fallbackNotice: string | null;
 }
 
 export interface CreateTicketRequest {
@@ -168,6 +195,35 @@ export interface NoteTemplate {
   isBuiltin: boolean;
 }
 
+export interface AiCliConfig {
+  command: string;
+  model: string;
+  extraArgs: string;
+}
+
+export interface AiCliProviderInfo {
+  id: string;
+  name: string;
+  defaultBinary: string;
+  descriptionEs: string;
+  descriptionEn: string;
+  modelPlaceholder: string;
+  extraArgsPlaceholder: string;
+  installed: boolean;
+  resolvedPath: string | null;
+  version: string | null;
+}
+
+export interface AiCliVerifyResult {
+  ok: boolean;
+  providerId: string;
+  resolvedPath: string | null;
+  version: string | null;
+  latencyMs: number;
+  sampleReply: string;
+  error: string | null;
+}
+
 export interface AppSettings {
   whisperModel: string;
   customModelPath: string | null;
@@ -178,12 +234,67 @@ export interface AppSettings {
   captureMicrophone: boolean;
   saveAudioWav: boolean;
   diarizationSensitivity: number;
-  llmProvider: "local_builtin" | "ollama" | "openai_compatible" | string;
+  llmProvider:
+    | "local_builtin"
+    | "claude_cli"
+    | "codex_cli"
+    | "agy_cli"
+    | "opencode_cli"
+    | "gemini_cli"
+    | "ollama"
+    | "openai_compatible"
+    | string;
   llmBaseUrl: string;
   llmModel: string;
   llmApiKey: string;
+  aiCliConfigs: Record<string, AiCliConfig>;
   theme: "light" | "dark" | string;
   userDisplayName: string;
+  closeToTray: boolean;
+  calendarEnabled: boolean;
+  calendarLeadMins: number;
+  calendarPromptTimeoutSecs: number;
+  calendarOnlyMeetings: boolean;
+  calendarIcsUrls: string;
+}
+
+export interface CalendarEvent {
+  id: string;
+  title: string;
+  startEpoch: number;
+  endEpoch: number;
+  startIso: string;
+  endIso: string;
+  calendarName: string;
+  location: string;
+  meetingUrl: string | null;
+  platform: string;
+  attendees: string[];
+  isAllDay: boolean;
+  source: string;
+}
+
+export interface CalendarStatus {
+  permission:
+    | "not_determined"
+    | "authorized"
+    | "denied"
+    | "restricted"
+    | "write_only"
+    | "unsupported"
+    | string;
+  enabled: boolean;
+  icsFeedCount: number;
+  upcomingCount: number;
+  lastSyncIso: string | null;
+  lastError: string | null;
+}
+
+export interface MeetingPromptPayload {
+  event: CalendarEvent;
+  timeoutSecs: number;
+  shownAtEpoch: number;
+  isTest: boolean;
 }
 
 export interface AudioDeviceInfo {
@@ -249,6 +360,8 @@ export interface SystemDiagnostics {
   dbPath: string;
   modelsDir: string;
   whisperReady: boolean;
+  claudeCliAvailable?: boolean;
+  codexCliAvailable?: boolean;
 }
 
 export interface ChatMessage {
@@ -264,5 +377,8 @@ export interface UpdateMeetingPayload {
   platform?: string;
   folder?: string;
   language?: string;
+  projectProvider?: string;
+  projectTargetId?: string;
+  projectTargetName?: string;
   templateId?: string;
 }

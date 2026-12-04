@@ -6,5 +6,9 @@
     <string>BranFlow necesita acceso a tu micrófono para transcribir tu voz localmente y separarla de los demás participantes de la llamada.</string>
     <key>NSAudioCaptureUsageDescription</key>
     <string>BranFlow captura el audio del sistema localmente para transcribir Google Meet, Zoom y otras llamadas desde tu equipo.</string>
+    <key>NSCalendarsFullAccessUsageDescription</key>
+    <string>BranFlow consulta tu calendario para detectar reuniones próximas y ofrecerte grabar la llamada automáticamente.</string>
+    <key>NSCalendarsUsageDescription</key>
+    <string>BranFlow consulta tu calendario para detectar reuniones próximas y ofrecerte grabar la llamada automáticamente.</string>
 </dict>
 </plist>

@@ -4,14 +4,22 @@ import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import type {
   ActionItem,
   ActiveCallApp,
+  AiCliConfig,
+  AiCliProviderInfo,
+  AiCliVerifyResult,
   AppSettings,
   AudioDeviceInfo,
   AudioLevelsEvent,
+  BulkUpdateActionItemsPayload,
+  CalendarEvent,
+  CalendarStatus,
   ChatMessage,
   CreateActionItemPayload,
   CreateTicketRequest,
+  ExtractActionsResponse,
   Meeting,
   MeetingDetail,
+  MeetingPromptPayload,
   MeetingSummary,
   ModelDownloadProgress,
   NoteTemplate,
@@ -121,8 +129,41 @@ let mockSettings: AppSettings = {
   llmBaseUrl: "http://localhost:11434/v1",
   llmModel: "llama3.2",
   llmApiKey: "",
+  aiCliConfigs: {},
   theme: "light",
   userDisplayName: "Tú",
+  closeToTray: true,
+  calendarEnabled: true,
+  calendarLeadMins: 2,
+  calendarPromptTimeoutSecs: 30,
+  calendarOnlyMeetings: false,
+  calendarIcsUrls: "",
+};
+
+const nowEpoch = Math.floor(Date.now() / 1000);
+const mockCalendarEvents: CalendarEvent[] = [
+  {
+    id: "mock-cal-1",
+    title: "Sync semanal de producto",
+    startEpoch: nowEpoch + 600,
+    endEpoch: nowEpoch + 2400,
+    startIso: new Date((nowEpoch + 600) * 1000).toISOString(),
+    endIso: new Date((nowEpoch + 2400) * 1000).toISOString(),
+    calendarName: "Trabajo",
+    location: "Google Meet",
+    meetingUrl: "https://meet.google.com/demo-bran-flow",
+    platform: "google_meet",
+    attendees: ["Sofía", "Mateo"],
+    isAllDay: false,
+    source: "macos_calendar",
+  },
+];
+
+let mockActivePrompt: MeetingPromptPayload | null = {
+  event: mockCalendarEvents[0],
+  timeoutSecs: 30,
+  shownAtEpoch: nowEpoch,
+  isTest: true,
 };
 
 const nowIso = new Date().toISOString();
@@ -141,6 +182,9 @@ let mockStore: MeetingDetail[] = [
       platform: "google_meet",
       folder: "Producto",
       language: "",
+      projectProvider: "github",
+      projectTargetId: "artdomg/branflow",
+      projectTargetName: "artdomg/branflow",
       rawNotes:
         "- Revisar fechas de lanzamiento v2 con Sofía y Mateo\n- Priorizar audio local sin bot para Meet y Zoom\n- Validar sensibilidad de diferenciación de voces\n- Confirmar demo interna el jueves a las 11:00",
       enhancedNotes:
@@ -281,6 +325,9 @@ let mockStore: MeetingDetail[] = [
       platform: "zoom",
       folder: "Equipo",
       language: "",
+      projectProvider: "",
+      projectTargetId: "",
+      projectTargetName: "",
       rawNotes:
         "- Cerrando integracion de busqueda FTS5\n- Quiere liderar el diseno de plantillas personalizadas\n- Vacaciones confirmadas tercera semana del mes",
       enhancedNotes:
@@ -348,53 +395,108 @@ let mockStore: MeetingDetail[] = [
 const MOCK_PROVIDERS: ProviderMetadata[] = [
   {
     id: "github",
-    name: "GitHub Issues",
-    descriptionEs: "Crea issues directamente en cualquier repositorio de GitHub.",
-    descriptionEn: "Create issues directly in any GitHub repository.",
+    name: "GitHub",
+    descriptionEs:
+      "Vincula conversaciones a cualquier repositorio y crea issues usando tu sesión local de GitHub CLI o MCP.",
+    descriptionEn:
+      "Link conversations to any repository and create issues using your local GitHub CLI or MCP session.",
     supportsPriority: false,
     supportsLabels: true,
-    targetLabelEs: "Repositorio (owner/repo)",
-    targetLabelEn: "Repository (owner/repo)",
+    targetLabelEs: "Repositorio",
+    targetLabelEn: "Repository",
     targetPlaceholder: "owner/repo",
-    fields: [
+    defaultTransport: "cli",
+    transports: [
       {
-        key: "token",
-        labelEs: "Personal Access Token",
-        labelEn: "Personal Access Token",
-        placeholder: "ghp_... / github_pat_...",
-        secret: true,
-        required: true,
-        helpEs: "Genera un token en GitHub > Settings > Developer settings con permiso Issues.",
-        helpEn: "Create a token in GitHub > Settings > Developer settings with Issues permission.",
+        id: "cli",
+        labelEs: "GitHub CLI (gh)",
+        labelEn: "GitHub CLI (gh)",
+        descriptionEs: "Usa tu sesión autenticada en `gh` (sin tokens manuales).",
+        descriptionEn: "Uses your authenticated `gh` session (no manual tokens).",
+        commandLabelEs: "Comando CLI",
+        commandLabelEn: "CLI command",
+        defaultCommand: "gh",
+        available: true,
+        detectedHintEs: "`gh` detectado en tu equipo",
+        detectedHintEn: "`gh` detected on your Mac",
+      },
+      {
+        id: "mcp",
+        labelEs: "GitHub MCP",
+        labelEn: "GitHub MCP",
+        descriptionEs: "Conecta a un servidor GitHub MCP (stdio o HTTP).",
+        descriptionEn: "Connect to a GitHub MCP server (stdio or HTTP).",
+        commandLabelEs: "Comando o URL MCP",
+        commandLabelEn: "MCP command or URL",
+        defaultCommand: "github-mcp-server stdio",
+        available: true,
+        detectedHintEs: "Ej. `github-mcp-server stdio` o URL MCP",
+        detectedHintEn: "E.g. `github-mcp-server stdio` or MCP URL",
       },
     ],
   },
   {
     id: "linear",
     name: "Linear",
-    descriptionEs: "Crea issues en tus equipos de Linear con prioridad y etiquetas.",
-    descriptionEn: "Create issues in your Linear teams with priority and labels.",
+    descriptionEs:
+      "Vincula conversaciones a cualquier equipo o proyecto de Linear usando Linear MCP (OAuth) o Linear CLI.",
+    descriptionEn:
+      "Link conversations to any Linear team or project using Linear MCP (OAuth) or Linear CLI.",
     supportsPriority: true,
     supportsLabels: true,
-    targetLabelEs: "Equipo de Linear",
-    targetLabelEn: "Linear Team",
-    targetPlaceholder: "Team ID",
-    fields: [
+    targetLabelEs: "Equipo o proyecto",
+    targetLabelEn: "Team or project",
+    targetPlaceholder: "ENG",
+    defaultTransport: "mcp",
+    transports: [
       {
-        key: "apiKey",
-        labelEs: "Personal API Key",
-        labelEn: "Personal API Key",
-        placeholder: "lin_api_...",
-        secret: true,
-        required: true,
-        helpEs: "Genera tu clave en Linear > Settings > Security & access > Personal API keys.",
-        helpEn: "Create your key in Linear > Settings > Security & access > Personal API keys.",
+        id: "mcp",
+        labelEs: "Linear MCP (OAuth)",
+        labelEn: "Linear MCP (OAuth)",
+        descriptionEs: "Servidor oficial Linear MCP con OAuth en navegador.",
+        descriptionEn: "Official Linear MCP server with browser OAuth sign-in.",
+        commandLabelEs: "Comando o URL MCP",
+        commandLabelEn: "MCP command or URL",
+        defaultCommand: "npx -y mcp-remote https://mcp.linear.app/mcp",
+        available: true,
+        detectedHintEs: "`npx` listo para Linear MCP oficial",
+        detectedHintEn: "`npx` ready for official Linear MCP",
+      },
+      {
+        id: "cli",
+        labelEs: "Linear CLI",
+        labelEn: "Linear CLI",
+        descriptionEs: "Usa `orca linear` o tu CLI local de Linear.",
+        descriptionEn: "Uses `orca linear` or your local Linear CLI.",
+        commandLabelEs: "Comando CLI",
+        commandLabelEn: "CLI command",
+        defaultCommand: "orca linear",
+        available: true,
+        detectedHintEs: "`orca linear` detectado en tu equipo",
+        detectedHintEn: "`orca linear` detected on your Mac",
       },
     ],
   },
 ];
 
-let mockProviderConfigs: ProviderConfig[] = [];
+let mockProviderConfigs: ProviderConfig[] = [
+  {
+    providerId: "github",
+    enabled: true,
+    transport: "cli",
+    cliCommand: "gh",
+    mcpCommand: "github-mcp-server stdio",
+    defaultLabels: [],
+  },
+  {
+    providerId: "linear",
+    enabled: false,
+    transport: "mcp",
+    cliCommand: "orca linear",
+    mcpCommand: "npx -y mcp-remote https://mcp.linear.app/mcp",
+    defaultLabels: [],
+  },
+];
 
 let mockRecordingStatus: RecordingStatus = {
   isRecording: false,
@@ -480,6 +582,9 @@ export const api = {
         platform: platform || "google_meet",
         folder: folder || "General",
         language: "",
+        projectProvider: "",
+        projectTargetId: "",
+        projectTargetName: "",
         rawNotes: "",
         enhancedNotes: "",
         templateId: "executive_summary",
@@ -530,6 +635,15 @@ export const api = {
       ...(payload.platform !== undefined ? { platform: payload.platform } : {}),
       ...(payload.folder !== undefined ? { folder: payload.folder } : {}),
       ...(payload.language !== undefined ? { language: payload.language } : {}),
+      ...(payload.projectProvider !== undefined
+        ? { projectProvider: payload.projectProvider }
+        : {}),
+      ...(payload.projectTargetId !== undefined
+        ? { projectTargetId: payload.projectTargetId }
+        : {}),
+      ...(payload.projectTargetName !== undefined
+        ? { projectTargetName: payload.projectTargetName }
+        : {}),
       ...(payload.templateId !== undefined ? { templateId: payload.templateId } : {}),
       updatedAt: new Date().toISOString(),
     };
@@ -680,6 +794,8 @@ export const api = {
       dbPath: "~/Library/Application Support/com.branflow.app/branflow.sqlite",
       modelsDir: "~/Library/Application Support/com.branflow.app/models",
       whisperReady: true,
+      claudeCliAvailable: true,
+      codexCliAvailable: true,
     };
   },
 
@@ -903,29 +1019,43 @@ export const api = {
   },
 
   // Action Items & Extensible Ticket Providers
-  async extractActionItems(meetingId: string): Promise<ActionItem[]> {
+  async extractActionItems(
+    meetingId: string,
+    engineOverride?: string
+  ): Promise<ExtractActionsResponse> {
     if (isTauriRuntime()) {
-      return invoke("extract_action_items", { meetingId });
+      return invoke("extract_action_items", { meetingId, engineOverride });
     }
     const detail = mockStore.find((d) => d.meeting.id === meetingId);
-    if (!detail) return [];
+    if (!detail) {
+      return {
+        actionItems: [],
+        addedCount: 0,
+        engineUsed: engineOverride || "local_builtin",
+        fallbackNotice: null,
+      };
+    }
     const now = new Date().toISOString();
-    const existingIds = new Set(
-      detail.actionItems.map((a) => a.sourceSegmentId).filter(Boolean)
+    const existingTitles = new Set(
+      detail.actionItems.map((a) => a.title.toLowerCase())
     );
+    let added = 0;
     for (const seg of detail.segments) {
-      if (existingIds.has(seg.id)) continue;
       if (/(preparo|reviso|valido|comparto|will|need to)/i.test(seg.text)) {
+        const title = seg.text.slice(0, 88);
+        if (existingTitles.has(title.toLowerCase())) continue;
+        existingTitles.add(title.toLowerCase());
+        added += 1;
         detail.actionItems.push({
           id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           meetingId,
-          title: seg.text.slice(0, 88),
+          title,
           description: `> "${seg.text}"`,
           assignee: seg.speakerLabel,
           priority: "medium",
           labels: [],
           sourceSegmentId: seg.id,
-          sourceQuote: `${seg.speakerLabel}: ${seg.text}`,
+          sourceQuote: `[00:44] ${seg.speakerLabel}: ${seg.text}`,
           status: "pending",
           ticketProvider: null,
           ticketTarget: null,
@@ -936,7 +1066,61 @@ export const api = {
         });
       }
     }
-    return structuredClone(detail.actionItems);
+    return {
+      actionItems: structuredClone(detail.actionItems),
+      addedCount: added,
+      engineUsed: engineOverride || mockSettings.llmProvider || "local_builtin",
+      fallbackNotice: null,
+    };
+  },
+
+  async splitActionItem(actionItemId: string): Promise<ActionItem[]> {
+    if (isTauriRuntime()) {
+      return invoke("split_action_item", { actionItemId });
+    }
+    for (const d of mockStore) {
+      const orig = d.actionItems.find((a) => a.id === actionItemId);
+      if (orig) {
+        const now = new Date().toISOString();
+        d.actionItems.push({
+          ...structuredClone(orig),
+          id: `act-split-${Date.now()}`,
+          title: `${orig.title} (parte 2)`,
+          status: "pending",
+          ticketProvider: null,
+          ticketTarget: null,
+          ticketExternalId: null,
+          ticketUrl: null,
+          createdAt: now,
+          updatedAt: now,
+        });
+        return structuredClone(d.actionItems);
+      }
+    }
+    return [];
+  },
+
+  async mergeActionItems(actionItemIds: string[]): Promise<ActionItem[]> {
+    if (isTauriRuntime()) {
+      return invoke("merge_action_items", { actionItemIds });
+    }
+    for (const d of mockStore) {
+      const selected = d.actionItems.filter((a) => actionItemIds.includes(a.id));
+      if (selected.length >= 2) {
+        const primary = selected[0];
+        primary.description = selected
+          .map((s) => s.description || s.title)
+          .join("\n\n---\n\n");
+        primary.sourceQuote = selected
+          .map((s) => s.sourceQuote)
+          .filter(Boolean)
+          .join("\n");
+        const dropIds = new Set(selected.slice(1).map((s) => s.id));
+        d.actionItems = d.actionItems.filter((a) => !dropIds.has(a.id));
+        return structuredClone(d.actionItems);
+      }
+    }
+    return [];
   },
 
   async createActionItem(payload: CreateActionItemPayload): Promise<ActionItem> {
@@ -1005,6 +1189,55 @@ export const api = {
     }
   },
 
+  async bulkUpdateActionItems(
+    payload: BulkUpdateActionItemsPayload
+  ): Promise<ActionItem[]> {
+    if (isTauriRuntime()) {
+      return invoke("bulk_update_action_items", { payload });
+    }
+    const idSet = new Set(payload.ids);
+    const now = new Date().toISOString();
+    for (const d of mockStore) {
+      if (d.meeting.id !== payload.meetingId) continue;
+      for (const item of d.actionItems) {
+        if (!idSet.has(item.id) || item.status === "ticket_created") continue;
+        if (payload.assignee !== undefined) item.assignee = payload.assignee;
+        if (payload.priority !== undefined) item.priority = payload.priority;
+        if (payload.status !== undefined) item.status = payload.status;
+        if (payload.addLabels && payload.addLabels.length > 0) {
+          for (const lbl of payload.addLabels) {
+            const trimmed = lbl.trim();
+            if (
+              trimmed &&
+              !item.labels.some((l) => l.toLowerCase() === trimmed.toLowerCase())
+            ) {
+              item.labels.push(trimmed);
+            }
+          }
+        }
+        item.updatedAt = now;
+      }
+      return structuredClone(d.actionItems);
+    }
+    return [];
+  },
+
+  async bulkDeleteActionItems(
+    meetingId: string,
+    actionItemIds: string[]
+  ): Promise<ActionItem[]> {
+    if (isTauriRuntime()) {
+      return invoke("bulk_delete_action_items", { meetingId, actionItemIds });
+    }
+    const idSet = new Set(actionItemIds);
+    for (const d of mockStore) {
+      if (d.meeting.id !== meetingId) continue;
+      d.actionItems = d.actionItems.filter((a) => !idSet.has(a.id));
+      return structuredClone(d.actionItems);
+    }
+    return [];
+  },
+
   async listTicketProviders(): Promise<ProviderMetadata[]> {
     if (isTauriRuntime()) {
       return invoke("list_ticket_providers");
@@ -1038,8 +1271,9 @@ export const api = {
     }
     return {
       connected: true,
-      accountName: "Demo User",
-      accountDetail: "@demo",
+      transportUsed: config.transport || "cli",
+      accountName: "Arturo",
+      accountDetail: "@artdomg (gh CLI)",
     };
   },
 
@@ -1051,9 +1285,39 @@ export const api = {
       return invoke("list_provider_targets", { providerId, configOverride });
     }
     if (providerId === "github") {
-      return [{ id: "acme/branflow", name: "acme/branflow", key: null }];
+      return [
+        {
+          id: "artdomg/branflow",
+          name: "artdomg/branflow",
+          kind: "repo",
+          group: "artdomg",
+          key: null,
+        },
+        {
+          id: "artdomg/splitpayment",
+          name: "artdomg/splitpayment (private)",
+          kind: "repo",
+          group: "artdomg",
+          key: null,
+        },
+      ];
     }
-    return [{ id: "team-eng", name: "Engineering (ENG)", key: "ENG" }];
+    return [
+      {
+        id: "team::ENG",
+        name: "Engineering (ENG)",
+        kind: "team",
+        group: null,
+        key: "ENG",
+      },
+      {
+        id: "project::ENG::Mobile",
+        name: "ENG · Mobile App",
+        kind: "project",
+        group: "ENG",
+        key: null,
+      },
+    ];
   },
 
   async createTicketFromActionItem(
@@ -1092,5 +1356,217 @@ export const api = {
       return invoke("open_external_url", { url });
     }
     window.open(url, "_blank", "noopener,noreferrer");
+  },
+
+  async listAiCliProviders(
+    settingsOverride?: AppSettings
+  ): Promise<AiCliProviderInfo[]> {
+    if (isTauriRuntime()) {
+      return invoke("list_ai_cli_providers", { settingsOverride });
+    }
+    return [
+      {
+        id: "claude_cli",
+        name: "Claude Code",
+        defaultBinary: "claude",
+        descriptionEs:
+          "Usa tu sesión local de Claude Code CLI en modo headless sin API key.",
+        descriptionEn:
+          "Uses your local Claude Code CLI session in headless mode with no API key.",
+        modelPlaceholder: "sonnet, opus o haiku (opcional)",
+        extraArgsPlaceholder: "--effort low",
+        installed: true,
+        resolvedPath: "/Users/arturodominguez/.local/bin/claude",
+        version: "2.1.333 (Claude Code)",
+      },
+      {
+        id: "codex_cli",
+        name: "Codex CLI",
+        defaultBinary: "codex",
+        descriptionEs:
+          "Usa tu sesión local de OpenAI Codex CLI en modo solo lectura efímero.",
+        descriptionEn:
+          "Uses your local OpenAI Codex CLI session in ephemeral read-only mode.",
+        modelPlaceholder: "gpt-5, o4-mini (opcional)",
+        extraArgsPlaceholder: "-c model_reasoning_effort=low",
+        installed: true,
+        resolvedPath: "/Users/arturodominguez/.local/bin/codex",
+        version: "codex-cli 0.172.0",
+      },
+      {
+        id: "agy_cli",
+        name: "Antigravity (agy)",
+        defaultBinary: "agy",
+        descriptionEs:
+          "Usa Antigravity CLI (agy -p) con tu cuenta local de Google Antigravity.",
+        descriptionEn:
+          "Uses Antigravity CLI (agy -p) with your local Google Antigravity account.",
+        modelPlaceholder: "Modelo de agy (opcional)",
+        extraArgsPlaceholder: "--effort low",
+        installed: true,
+        resolvedPath: "/Users/arturodominguez/.local/bin/agy",
+        version: "1.5.24",
+      },
+      {
+        id: "opencode_cli",
+        name: "OpenCode",
+        defaultBinary: "opencode",
+        descriptionEs:
+          "Usa OpenCode CLI (opencode run) con el proveedor configurado en tu equipo.",
+        descriptionEn:
+          "Uses OpenCode CLI (opencode run) with your locally configured provider.",
+        modelPlaceholder: "provider/model (opcional)",
+        extraArgsPlaceholder: "--agent build",
+        installed: true,
+        resolvedPath: "/Users/arturodominguez/.opencode/bin/opencode",
+        version: "opencode v2.4.1",
+      },
+      {
+        id: "gemini_cli",
+        name: "Gemini CLI",
+        defaultBinary: "gemini",
+        descriptionEs:
+          "Usa Google Gemini CLI (gemini -p) en modo texto no interactivo.",
+        descriptionEn:
+          "Uses Google Gemini CLI (gemini -p) in non-interactive text mode.",
+        modelPlaceholder: "gemini-2.5-pro, gemini-2.5-flash (opcional)",
+        extraArgsPlaceholder: "",
+        installed: false,
+        resolvedPath: null,
+        version: null,
+      },
+    ];
+  },
+
+  async verifyAiCli(
+    providerId: string,
+    config?: AiCliConfig
+  ): Promise<AiCliVerifyResult> {
+    if (isTauriRuntime()) {
+      return invoke("verify_ai_cli", { providerId, config });
+    }
+    return {
+      ok: providerId !== "gemini_cli",
+      providerId,
+      resolvedPath: `/usr/local/bin/${providerId.replace("_cli", "")}`,
+      version: "1.5.24",
+      latencyMs: 640,
+      sampleReply: "OK",
+      error:
+        providerId === "gemini_cli"
+          ? "No se encontró `gemini` en el PATH."
+          : null,
+    };
+  },
+
+  // Calendar Detection, Floating Prompt & Tray Events
+  async getCalendarStatus(): Promise<CalendarStatus> {
+    if (isTauriRuntime()) {
+      return invoke("get_calendar_status");
+    }
+    return {
+      permission: "authorized",
+      enabled: mockSettings.calendarEnabled,
+      icsFeedCount: 0,
+      upcomingCount: mockCalendarEvents.length,
+      lastSyncIso: new Date().toISOString(),
+      lastError: null,
+    };
+  },
+
+  async requestCalendarPermission(): Promise<CalendarStatus> {
+    if (isTauriRuntime()) {
+      return invoke("request_calendar_permission");
+    }
+    return this.getCalendarStatus();
+  },
+
+  async listUpcomingCalendarEvents(forceSync?: boolean): Promise<CalendarEvent[]> {
+    if (isTauriRuntime()) {
+      return invoke("list_upcoming_calendar_events", { forceSync });
+    }
+    return structuredClone(mockCalendarEvents);
+  },
+
+  async getActiveMeetingPrompt(): Promise<MeetingPromptPayload | null> {
+    if (isTauriRuntime()) {
+      return invoke("get_active_meeting_prompt");
+    }
+    return mockActivePrompt ? structuredClone(mockActivePrompt) : null;
+  },
+
+  async setMeetingPromptHovered(hovered: boolean): Promise<void> {
+    if (isTauriRuntime()) {
+      return invoke("set_meeting_prompt_hovered", { hovered });
+    }
+  },
+
+  async dismissMeetingPrompt(): Promise<void> {
+    if (isTauriRuntime()) {
+      return invoke("dismiss_meeting_prompt");
+    }
+    mockActivePrompt = null;
+  },
+
+  async acceptMeetingPrompt(event: CalendarEvent): Promise<string> {
+    if (isTauriRuntime()) {
+      return invoke("accept_meeting_prompt", { event });
+    }
+    const created = await this.createMeeting(event.title, event.platform, "General");
+    await this.startRecording(created.meeting.id, 0);
+    mockActivePrompt = null;
+    return created.meeting.id;
+  },
+
+  async triggerTestMeetingPrompt(): Promise<void> {
+    if (isTauriRuntime()) {
+      return invoke("trigger_test_meeting_prompt");
+    }
+    mockActivePrompt = {
+      event: mockCalendarEvents[0],
+      timeoutSecs: mockSettings.calendarPromptTimeoutSecs || 30,
+      shownAtEpoch: Math.floor(Date.now() / 1000),
+      isTest: true,
+    };
+  },
+
+  async openCalendarPrivacySettings(): Promise<void> {
+    if (isTauriRuntime()) {
+      return invoke("open_calendar_privacy_settings");
+    }
+  },
+
+  async onCalendarEventsUpdated(
+    cb: (events: CalendarEvent[]) => void
+  ): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) return () => {};
+    return listen<CalendarEvent[]>("calendar:events-updated", (e) => cb(e.payload));
+  },
+
+  async onCalendarPrompt(
+    cb: (payload: MeetingPromptPayload) => void
+  ): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) return () => {};
+    return listen<MeetingPromptPayload>("calendar:prompt", (e) => cb(e.payload));
+  },
+
+  async onCalendarMeetingStarted(
+    cb: (payload: { meetingId: string; recordingStatus: RecordingStatus }) => void
+  ): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) return () => {};
+    return listen<{ meetingId: string; recordingStatus: RecordingStatus }>(
+      "calendar:meeting-started",
+      (e) => cb(e.payload)
+    );
+  },
+
+  async onTrayNewNote(cb: () => void): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) return () => {};
+    return listen("tray:new-note", () => cb());
+  },
+
+  async onTrayToggleRecord(cb: () => void): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) return () => {};
+    return listen("tray:toggle-record", () => cb());
   },
 };

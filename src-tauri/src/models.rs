@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -13,6 +15,9 @@ pub struct Meeting {
     pub platform: String,
     pub folder: String,
     pub language: String, // "" = default from settings, or "auto", "es", "en", etc.
+    pub project_provider: String, // "" | "github" | "linear" | ...
+    pub project_target_id: String, // e.g. "artdomg/branflow" or "team::ENG"
+    pub project_target_name: String, // Human-readable label
     pub raw_notes: String,
     pub enhanced_notes: String,
     pub template_id: String,
@@ -115,6 +120,26 @@ pub struct UpdateActionItemPayload {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct BulkUpdateActionItemsPayload {
+    pub meeting_id: String,
+    pub ids: Vec<String>,
+    pub assignee: Option<String>,
+    pub priority: Option<String>,
+    pub status: Option<String>,
+    pub add_labels: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtractActionsResponse {
+    pub action_items: Vec<ActionItem>,
+    pub added_count: usize,
+    pub engine_used: String,
+    pub fallback_notice: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CreateTicketRequest {
     pub action_item_id: String,
     pub provider_id: String,
@@ -149,6 +174,56 @@ fn default_ui_language() -> String {
     "es".to_string()
 }
 
+fn default_true() -> bool {
+    true
+}
+
+fn default_calendar_lead_mins() -> u32 {
+    2
+}
+
+fn default_calendar_prompt_timeout_secs() -> u32 {
+    30
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiCliConfig {
+    #[serde(default)]
+    pub command: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub extra_args: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiCliProviderInfo {
+    pub id: String,
+    pub name: String,
+    pub default_binary: String,
+    pub description_es: String,
+    pub description_en: String,
+    pub model_placeholder: String,
+    pub extra_args_placeholder: String,
+    pub installed: bool,
+    pub resolved_path: Option<String>,
+    pub version: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiCliVerifyResult {
+    pub ok: bool,
+    pub provider_id: String,
+    pub resolved_path: Option<String>,
+    pub version: Option<String>,
+    pub latency_ms: u64,
+    pub sample_reply: String,
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -162,12 +237,26 @@ pub struct AppSettings {
     pub capture_microphone: bool,
     pub save_audio_wav: bool,
     pub diarization_sensitivity: f32, // 0.60 .. 0.92 (cosine similarity threshold)
-    pub llm_provider: String,         // "local_builtin", "ollama", "openai_compatible"
+    pub llm_provider: String, // "local_builtin", "claude_cli", "codex_cli", "agy_cli", "opencode_cli", "gemini_cli", "ollama", "openai_compatible"
     pub llm_base_url: String,
     pub llm_model: String,
     pub llm_api_key: String,
+    #[serde(default)]
+    pub ai_cli_configs: HashMap<String, AiCliConfig>,
     pub theme: String, // "light", "dark"
     pub user_display_name: String,
+    #[serde(default = "default_true")]
+    pub close_to_tray: bool,
+    #[serde(default = "default_true")]
+    pub calendar_enabled: bool,
+    #[serde(default = "default_calendar_lead_mins")]
+    pub calendar_lead_mins: u32,
+    #[serde(default = "default_calendar_prompt_timeout_secs")]
+    pub calendar_prompt_timeout_secs: u32,
+    #[serde(default)]
+    pub calendar_only_meetings: bool,
+    #[serde(default)]
+    pub calendar_ics_urls: String,
 }
 
 impl Default for AppSettings {
@@ -186,10 +275,55 @@ impl Default for AppSettings {
             llm_base_url: "http://localhost:11434/v1".to_string(),
             llm_model: "llama3.2".to_string(),
             llm_api_key: String::new(),
+            ai_cli_configs: HashMap::new(),
             theme: "light".to_string(),
             user_display_name: "Tú".to_string(),
+            close_to_tray: true,
+            calendar_enabled: true,
+            calendar_lead_mins: 2,
+            calendar_prompt_timeout_secs: 30,
+            calendar_only_meetings: false,
+            calendar_ics_urls: String::new(),
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CalendarEvent {
+    pub id: String,
+    pub title: String,
+    pub start_epoch: i64,
+    pub end_epoch: i64,
+    pub start_iso: String,
+    pub end_iso: String,
+    pub calendar_name: String,
+    pub location: String,
+    pub meeting_url: Option<String>,
+    pub platform: String, // "google_meet" | "zoom" | "teams" | "slack" | "other"
+    pub attendees: Vec<String>,
+    pub is_all_day: bool,
+    pub source: String, // "macos_calendar" | "ics"
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CalendarStatus {
+    pub permission: String, // "not_determined" | "authorized" | "denied" | "restricted" | "unsupported"
+    pub enabled: bool,
+    pub ics_feed_count: usize,
+    pub upcoming_count: usize,
+    pub last_sync_iso: Option<String>,
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MeetingPromptPayload {
+    pub event: CalendarEvent,
+    pub timeout_secs: u32,
+    pub shown_at_epoch: i64,
+    pub is_test: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -270,6 +404,9 @@ pub struct UpdateMeetingPayload {
     pub platform: Option<String>,
     pub folder: Option<String>,
     pub language: Option<String>,
+    pub project_provider: Option<String>,
+    pub project_target_id: Option<String>,
+    pub project_target_name: Option<String>,
     pub template_id: Option<String>,
 }
 

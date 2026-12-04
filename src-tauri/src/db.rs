@@ -8,9 +8,9 @@ use uuid::Uuid;
 
 use crate::integrations::ProviderConfig;
 use crate::models::{
-    ActionItem, AppSettings, CreateActionItemPayload, Meeting, MeetingDetail, MeetingSummary,
-    NoteTemplate, Speaker, TranscriptSegment, UpdateActionItemPayload, UpdateMeetingPayload,
-    LOCAL_USER_COLOR,
+    ActionItem, AppSettings, BulkUpdateActionItemsPayload, CreateActionItemPayload, Meeting,
+    MeetingDetail, MeetingSummary, NoteTemplate, Speaker, TranscriptSegment,
+    UpdateActionItemPayload, UpdateMeetingPayload, LOCAL_USER_COLOR,
 };
 
 pub struct Database {
@@ -56,6 +56,9 @@ impl Database {
                 platform TEXT NOT NULL DEFAULT 'google_meet',
                 folder TEXT NOT NULL DEFAULT 'General',
                 language TEXT NOT NULL DEFAULT '',
+                project_provider TEXT NOT NULL DEFAULT '',
+                project_target_id TEXT NOT NULL DEFAULT '',
+                project_target_name TEXT NOT NULL DEFAULT '',
                 raw_notes TEXT NOT NULL DEFAULT '',
                 enhanced_notes TEXT NOT NULL DEFAULT '',
                 template_id TEXT NOT NULL DEFAULT 'executive_summary',
@@ -149,20 +152,27 @@ impl Database {
             ",
         )?;
 
-        // Idempotent migration for existing databases created before per-meeting language support
-        let has_language_col: bool = {
+        // Idempotent column migrations for existing databases
+        let existing_cols: Vec<String> = {
             let mut stmt = conn.prepare("PRAGMA table_info(meetings)")?;
             let cols: Vec<String> = stmt
                 .query_map([], |r| r.get::<_, String>(1))?
                 .filter_map(|r| r.ok())
                 .collect();
-            cols.iter().any(|c| c == "language")
+            cols
         };
-        if !has_language_col {
-            conn.execute(
-                "ALTER TABLE meetings ADD COLUMN language TEXT NOT NULL DEFAULT ''",
-                [],
-            )?;
+        for col in [
+            "language",
+            "project_provider",
+            "project_target_id",
+            "project_target_name",
+        ] {
+            if !existing_cols.iter().any(|c| c == col) {
+                conn.execute(
+                    &format!("ALTER TABLE meetings ADD COLUMN {} TEXT NOT NULL DEFAULT ''", col),
+                    [],
+                )?;
+            }
         }
 
         Ok(())
@@ -504,7 +514,8 @@ impl Database {
 
         let meeting = conn.query_row(
             "SELECT id, title, created_at, updated_at, started_at, ended_at, duration_secs,
-                    platform, folder, language, raw_notes, enhanced_notes, template_id, audio_path, status
+                    platform, folder, language, project_provider, project_target_id, project_target_name,
+                    raw_notes, enhanced_notes, template_id, audio_path, status
              FROM meetings WHERE id = ?1",
             params![meeting_id],
             |r| {
@@ -519,11 +530,14 @@ impl Database {
                     platform: r.get(7)?,
                     folder: r.get(8)?,
                     language: r.get(9)?,
-                    raw_notes: r.get(10)?,
-                    enhanced_notes: r.get(11)?,
-                    template_id: r.get(12)?,
-                    audio_path: r.get(13)?,
-                    status: r.get(14)?,
+                    project_provider: r.get(10)?,
+                    project_target_id: r.get(11)?,
+                    project_target_name: r.get(12)?,
+                    raw_notes: r.get(13)?,
+                    enhanced_notes: r.get(14)?,
+                    template_id: r.get(15)?,
+                    audio_path: r.get(16)?,
+                    status: r.get(17)?,
                 })
             },
         )?;
@@ -627,6 +641,24 @@ impl Database {
                 params![language, now, payload.id],
             )?;
         }
+        if let Some(project_provider) = payload.project_provider {
+            conn.execute(
+                "UPDATE meetings SET project_provider = ?1, updated_at = ?2 WHERE id = ?3",
+                params![project_provider, now, payload.id],
+            )?;
+        }
+        if let Some(project_target_id) = payload.project_target_id {
+            conn.execute(
+                "UPDATE meetings SET project_target_id = ?1, updated_at = ?2 WHERE id = ?3",
+                params![project_target_id, now, payload.id],
+            )?;
+        }
+        if let Some(project_target_name) = payload.project_target_name {
+            conn.execute(
+                "UPDATE meetings SET project_target_name = ?1, updated_at = ?2 WHERE id = ?3",
+                params![project_target_name, now, payload.id],
+            )?;
+        }
         if let Some(template_id) = payload.template_id {
             conn.execute(
                 "UPDATE meetings SET template_id = ?1, updated_at = ?2 WHERE id = ?3",
@@ -638,7 +670,8 @@ impl Database {
 
         let meeting = conn.query_row(
             "SELECT id, title, created_at, updated_at, started_at, ended_at, duration_secs,
-                    platform, folder, language, raw_notes, enhanced_notes, template_id, audio_path, status
+                    platform, folder, language, project_provider, project_target_id, project_target_name,
+                    raw_notes, enhanced_notes, template_id, audio_path, status
              FROM meetings WHERE id = ?1",
             params![payload.id],
             |r| {
@@ -653,11 +686,14 @@ impl Database {
                     platform: r.get(7)?,
                     folder: r.get(8)?,
                     language: r.get(9)?,
-                    raw_notes: r.get(10)?,
-                    enhanced_notes: r.get(11)?,
-                    template_id: r.get(12)?,
-                    audio_path: r.get(13)?,
-                    status: r.get(14)?,
+                    project_provider: r.get(10)?,
+                    project_target_id: r.get(11)?,
+                    project_target_name: r.get(12)?,
+                    raw_notes: r.get(13)?,
+                    enhanced_notes: r.get(14)?,
+                    template_id: r.get(15)?,
+                    audio_path: r.get(16)?,
+                    status: r.get(17)?,
                 })
             },
         )?;
@@ -1261,6 +1297,244 @@ impl Database {
         Ok(())
     }
 
+    /// Splits one action item into two editable items (attempting a smart clause split on title first).
+    pub fn split_action_item(&self, id: &str, ui_language: &str) -> Result<Vec<ActionItem>> {
+        let orig = self.get_action_item(id)?;
+
+        // Try splitting title on natural compound separators if both halves are meaningful
+        let mut first_title = orig.title.clone();
+        let mut second_title = if ui_language == "en" {
+            format!("{} (part 2)", orig.title)
+        } else {
+            format!("{} (parte 2)", orig.title)
+        };
+
+        let lower = orig.title.to_lowercase();
+        for sep in [" y ", ", y ", " and ", ", and ", "; ", " / "] {
+            if let Some(pos) = lower.find(sep) {
+                let left = orig.title[..pos].trim();
+                let right = orig.title[pos + sep.len()..].trim();
+                if left.len() >= 8 && right.len() >= 8 {
+                    first_title = left.to_string();
+                    let mut chars = right.chars();
+                    second_title = match chars.next() {
+                        Some(c) => c.to_uppercase().collect::<String>() + chars.as_str(),
+                        None => right.to_string(),
+                    };
+                    break;
+                }
+            }
+        }
+
+        self.update_action_item(UpdateActionItemPayload {
+            id: orig.id.clone(),
+            title: Some(first_title),
+            description: None,
+            assignee: None,
+            priority: None,
+            labels: None,
+            status: None,
+        })?;
+
+        self.create_action_item(CreateActionItemPayload {
+            meeting_id: orig.meeting_id.clone(),
+            title: second_title,
+            description: Some(orig.description),
+            assignee: Some(orig.assignee),
+            priority: Some(orig.priority),
+            labels: Some(orig.labels),
+            source_segment_id: orig.source_segment_id,
+            source_quote: Some(orig.source_quote),
+        })?;
+
+        self.list_action_items(&orig.meeting_id)
+    }
+
+    /// Merges 2+ action items into the first item, combining descriptions, quotes, labels, and highest priority.
+    pub fn merge_action_items(&self, ids: &[String]) -> Result<Vec<ActionItem>> {
+        if ids.len() < 2 {
+            if let Some(first_id) = ids.first() {
+                let item = self.get_action_item(first_id)?;
+                return self.list_action_items(&item.meeting_id);
+            }
+            return Ok(Vec::new());
+        }
+
+        let mut items = Vec::new();
+        for id in ids {
+            if let Ok(it) = self.get_action_item(id) {
+                if it.status != "ticket_created" {
+                    items.push(it);
+                }
+            }
+        }
+        if items.len() < 2 {
+            if let Some(first) = items.first() {
+                return self.list_action_items(&first.meeting_id);
+            }
+            return Ok(Vec::new());
+        }
+
+        let primary = items[0].clone();
+        let prio_rank = |p: &str| match p {
+            "urgent" => 3,
+            "high" => 2,
+            "medium" => 1,
+            _ => 0,
+        };
+
+        let mut merged_desc_parts: Vec<String> = Vec::new();
+        let mut merged_quotes: Vec<String> = Vec::new();
+        let mut merged_labels: Vec<String> = Vec::new();
+        let mut best_priority = primary.priority.clone();
+        let mut best_assignee = primary.assignee.clone();
+
+        for it in &items {
+            if prio_rank(&it.priority) > prio_rank(&best_priority) {
+                best_priority = it.priority.clone();
+            }
+            if best_assignee.trim().is_empty() && !it.assignee.trim().is_empty() {
+                best_assignee = it.assignee.clone();
+            }
+            if !it.description.trim().is_empty()
+                && !merged_desc_parts.iter().any(|p| p == it.description.trim())
+            {
+                merged_desc_parts.push(it.description.trim().to_string());
+            } else if it.id != primary.id && !it.title.trim().is_empty() {
+                merged_desc_parts.push(format!("- {}", it.title.trim()));
+            }
+            if !it.source_quote.trim().is_empty()
+                && !merged_quotes.iter().any(|q| q == it.source_quote.trim())
+            {
+                merged_quotes.push(it.source_quote.trim().to_string());
+            }
+            for lbl in &it.labels {
+                if !merged_labels.iter().any(|l| l.eq_ignore_ascii_case(lbl)) {
+                    merged_labels.push(lbl.clone());
+                }
+            }
+        }
+
+        let merged_desc = merged_desc_parts.join("\n\n---\n\n");
+        let merged_quote = merged_quotes.join("\n");
+
+        {
+            let conn = self.conn.lock().unwrap();
+            let now = Utc::now().to_rfc3339();
+            let labels_json = serde_json::to_string(&merged_labels)?;
+            conn.execute(
+                "UPDATE action_items
+                 SET description = ?1, assignee = ?2, priority = ?3, labels_json = ?4,
+                     source_quote = ?5, updated_at = ?6
+                 WHERE id = ?7",
+                params![
+                    merged_desc,
+                    best_assignee,
+                    best_priority,
+                    labels_json,
+                    merged_quote,
+                    now,
+                    primary.id
+                ],
+            )?;
+            for absorbed in items.iter().skip(1) {
+                conn.execute("DELETE FROM action_items WHERE id = ?1", params![absorbed.id])?;
+            }
+        }
+
+        self.list_action_items(&primary.meeting_id)
+    }
+
+    /// Atomically updates assignee, priority, status, and/or adds labels across multiple action items.
+    /// Items that already have a created ticket are left unchanged to keep external tickets consistent.
+    pub fn bulk_update_action_items(
+        &self,
+        payload: BulkUpdateActionItemsPayload,
+    ) -> Result<Vec<ActionItem>> {
+        if payload.ids.is_empty() {
+            return self.list_action_items(&payload.meeting_id);
+        }
+
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let now = Utc::now().to_rfc3339();
+
+        for id in &payload.ids {
+            let existing: Option<(String, String, String, String, String)> = tx
+                .query_row(
+                    "SELECT assignee, priority, status, labels_json, meeting_id
+                     FROM action_items WHERE id = ?1",
+                    params![id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                )
+                .optional()?;
+
+            let Some((cur_assignee, cur_priority, cur_status, cur_labels_json, mid)) = existing
+            else {
+                continue;
+            };
+            if mid != payload.meeting_id || cur_status == "ticket_created" {
+                continue;
+            }
+
+            let next_assignee = payload.assignee.as_deref().unwrap_or(&cur_assignee);
+            let next_priority = payload.priority.as_deref().unwrap_or(&cur_priority);
+            let next_status = payload.status.as_deref().unwrap_or(&cur_status);
+
+            let mut labels: Vec<String> =
+                serde_json::from_str(&cur_labels_json).unwrap_or_default();
+            if let Some(extra) = &payload.add_labels {
+                for lbl in extra {
+                    let trimmed = lbl.trim();
+                    if !trimmed.is_empty()
+                        && !labels.iter().any(|l| l.eq_ignore_ascii_case(trimmed))
+                    {
+                        labels.push(trimmed.to_string());
+                    }
+                }
+            }
+            let next_labels_json = serde_json::to_string(&labels)?;
+
+            tx.execute(
+                "UPDATE action_items
+                 SET assignee = ?1, priority = ?2, status = ?3, labels_json = ?4, updated_at = ?5
+                 WHERE id = ?6",
+                params![
+                    next_assignee,
+                    next_priority,
+                    next_status,
+                    next_labels_json,
+                    now,
+                    id
+                ],
+            )?;
+        }
+
+        tx.commit()?;
+        Self::list_action_items_locked(&conn, &payload.meeting_id)
+    }
+
+    /// Atomically deletes multiple action items from a meeting.
+    pub fn bulk_delete_action_items(
+        &self,
+        meeting_id: &str,
+        ids: &[String],
+    ) -> Result<Vec<ActionItem>> {
+        if ids.is_empty() {
+            return self.list_action_items(meeting_id);
+        }
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        for id in ids {
+            tx.execute(
+                "DELETE FROM action_items WHERE id = ?1 AND meeting_id = ?2",
+                params![id, meeting_id],
+            )?;
+        }
+        tx.commit()?;
+        Self::list_action_items_locked(&conn, meeting_id)
+    }
+
     // =========================================================================
     // Ticket Provider Configs (GitHub, Linear, and future providers)
     // =========================================================================
@@ -1425,20 +1699,74 @@ mod tests {
         assert_eq!(linked.status, "ticket_created");
         assert_eq!(linked.ticket_external_id.as_deref(), Some("ENG-42"));
 
-        let mut cfg = ProviderConfig {
+        let cfg = ProviderConfig {
             provider_id: "github".into(),
             enabled: true,
-            default_target_id: "acme/branflow".into(),
-            default_target_name: "acme/branflow".into(),
+            transport: "cli".into(),
+            cli_command: "gh".into(),
+            mcp_command: "github-mcp-server stdio".into(),
             default_labels: vec!["branflow".into()],
             ..Default::default()
         };
-        cfg.credentials.insert("token".into(), "ghp_test".into());
         db.save_provider_config(&cfg).expect("save provider config");
         let loaded_cfg = db.get_provider_config("github").expect("get provider config");
         assert!(loaded_cfg.enabled);
-        assert_eq!(loaded_cfg.default_target_id, "acme/branflow");
-        assert_eq!(loaded_cfg.credential("token"), "ghp_test");
+        assert_eq!(loaded_cfg.transport, "cli");
+        assert_eq!(loaded_cfg.cli_command, "gh");
+
+        // Bulk update & delete action items (leaves ticket_created immutable)
+        let a2 = db
+            .create_action_item(CreateActionItemPayload {
+                meeting_id: detail.meeting.id.clone(),
+                title: "Actualizar documentación".into(),
+                description: None,
+                assignee: None,
+                priority: Some("low".into()),
+                labels: Some(vec!["docs".into()]),
+                source_segment_id: None,
+                source_quote: None,
+            })
+            .expect("a2");
+        let a3 = db
+            .create_action_item(CreateActionItemPayload {
+                meeting_id: detail.meeting.id.clone(),
+                title: "Agregar pruebas".into(),
+                description: None,
+                assignee: None,
+                priority: Some("medium".into()),
+                labels: None,
+                source_segment_id: None,
+                source_quote: None,
+            })
+            .expect("a3");
+
+        let updated = db
+            .bulk_update_action_items(BulkUpdateActionItemsPayload {
+                meeting_id: detail.meeting.id.clone(),
+                ids: vec![item.id.clone(), a2.id.clone(), a3.id.clone()],
+                assignee: Some("Sofía".into()),
+                priority: Some("urgent".into()),
+                status: Some("approved".into()),
+                add_labels: Some(vec!["sprint-12".into()]),
+            })
+            .expect("bulk update");
+        let u1 = updated.iter().find(|x| x.id == item.id).unwrap();
+        let u2 = updated.iter().find(|x| x.id == a2.id).unwrap();
+        let u3 = updated.iter().find(|x| x.id == a3.id).unwrap();
+        assert_eq!(u1.status, "ticket_created");
+        assert_eq!(u1.assignee, "Elena");
+        assert_eq!(u2.status, "approved");
+        assert_eq!(u2.assignee, "Sofía");
+        assert_eq!(u2.priority, "urgent");
+        assert_eq!(u2.labels, vec!["docs", "sprint-12"]);
+        assert_eq!(u3.status, "approved");
+        assert_eq!(u3.labels, vec!["sprint-12"]);
+
+        let remaining = db
+            .bulk_delete_action_items(&detail.meeting.id, &[a2.id.clone(), a3.id.clone()])
+            .expect("bulk delete");
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].id, item.id);
 
         let _ = std::fs::remove_file(&tmp);
     }
