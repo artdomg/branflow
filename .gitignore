@@ -1,0 +1,22 @@
+# Dependencies & builds
+node_modules/
+dist/
+src-tauri/target/
+src-tauri/gen/schemas/
+
+# Local data, models & audio
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.wav
+*.bin
+
+# Logs & env
+*.log
+.env
+.env.*
+
+# macOS / Editor
+.DS_Store
+.vscode/
+.idea/

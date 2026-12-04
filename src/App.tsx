@@ -1,0 +1,949 @@
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { api } from "./lib/api";
+import { formatTimestampMs } from "./lib/format";
+import {
+  I18nProvider,
+  MESSAGES,
+  normalizeLocale,
+  type UiLocale,
+} from "./lib/i18n";
+import type {
+  ActionItem,
+  ActiveCallApp,
+  AppSettings,
+  AudioDeviceInfo,
+  AudioLevelsEvent,
+  CreateTicketRequest,
+  MeetingDetail,
+  MeetingSummary,
+  ModelDownloadProgress,
+  NoteTemplate,
+  ProviderConfig,
+  ProviderMetadata,
+  RecordingStatus,
+  SystemDiagnostics,
+  TranscriptSegment,
+  UpdateActionItemPayload,
+  WhisperModelInfo,
+} from "./types";
+import { Sidebar } from "./components/Sidebar";
+import { NoteWorkspace } from "./components/NoteWorkspace";
+import { TranscriptDrawer } from "./components/TranscriptDrawer";
+import { SettingsModal, type SettingsTab } from "./components/SettingsModal";
+import { TicketCreateModal } from "./components/TicketCreateModal";
+
+const DEFAULT_SETTINGS: AppSettings = {
+  whisperModel: "base",
+  customModelPath: null,
+  language: "es",
+  uiLanguage: "es",
+  micDeviceName: null,
+  captureSystemAudio: true,
+  captureMicrophone: true,
+  saveAudioWav: false,
+  diarizationSensitivity: 0.78,
+  llmProvider: "local_builtin",
+  llmBaseUrl: "http://localhost:11434/v1",
+  llmModel: "llama3.2",
+  llmApiKey: "",
+  theme: "light",
+  userDisplayName: "Tú",
+};
+
+const EMPTY_RECORDING: RecordingStatus = {
+  isRecording: false,
+  isPaused: false,
+  meetingId: null,
+  elapsedSecs: 0,
+  systemAudioActive: false,
+  micActive: false,
+  whisperReady: true,
+  warning: null,
+};
+
+export function App() {
+  const [meetings, setMeetings] = useState<MeetingSummary[]>([]);
+  const [folders, setFolders] = useState<string[]>([]);
+  const [selectedMeetingId, setSelectedMeetingId] = useState<string | null>(null);
+  const [detail, setDetail] = useState<MeetingDetail | null>(null);
+  const [templates, setTemplates] = useState<NoteTemplate[]>([]);
+  const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [audioDevices, setAudioDevices] = useState<AudioDeviceInfo[]>([]);
+  const [activeCallApps, setActiveCallApps] = useState<ActiveCallApp[]>([]);
+  const [models, setModels] = useState<WhisperModelInfo[]>([]);
+  const [diagnostics, setDiagnostics] = useState<SystemDiagnostics | null>(null);
+  const [providers, setProviders] = useState<ProviderMetadata[]>([]);
+  const [providerConfigs, setProviderConfigs] = useState<ProviderConfig[]>([]);
+  const [downloadProgress, setDownloadProgress] = useState<
+    Record<string, ModelDownloadProgress>
+  >({});
+
+  const [activeFolder, setActiveFolder] = useState("Todas");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [recordingStatus, setRecordingStatus] =
+    useState<RecordingStatus>(EMPTY_RECORDING);
+  const [audioLevels, setAudioLevels] = useState<AudioLevelsEvent | null>(null);
+
+  const [drawerOpen, setDrawerOpen] = useState(true);
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsInitialTab, setSettingsInitialTab] =
+    useState<SettingsTab>("general");
+  const [ticketModalItems, setTicketModalItems] = useState<ActionItem[]>([]);
+
+  const [isEnhancing, setIsEnhancing] = useState(false);
+  const [isImportingAudio, setIsImportingAudio] = useState(false);
+  const [isExtractingActions, setIsExtractingActions] = useState(false);
+  const [saveState, setSaveState] = useState<"saved" | "saving">("saved");
+  const [toast, setToast] = useState<string | null>(null);
+
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const saveTimerRef = useRef<number | null>(null);
+  const pendingPatchRef = useRef<Record<string, string>>({});
+  const selectedIdRef = useRef<string | null>(null);
+
+  const locale: UiLocale = normalizeLocale(settings.uiLanguage);
+  const t = MESSAGES[locale];
+  const localeRef = useRef<UiLocale>(locale);
+  localeRef.current = locale;
+
+  useEffect(() => {
+    selectedIdRef.current = selectedMeetingId;
+  }, [selectedMeetingId]);
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    window.setTimeout(() => {
+      setToast((curr) => (curr === msg ? null : curr));
+    }, 4200);
+  }, []);
+
+  const openSettings = (tab: SettingsTab = "general") => {
+    setSettingsInitialTab(tab);
+    setSettingsOpen(true);
+  };
+
+  useEffect(() => {
+    document.documentElement.setAttribute(
+      "data-theme",
+      settings.theme === "dark" ? "dark" : "light"
+    );
+  }, [settings.theme]);
+
+  useEffect(() => {
+    document.documentElement.lang = locale;
+    document.title = MESSAGES[locale].appTitle;
+  }, [locale]);
+
+  useEffect(() => {
+    if (window.innerWidth < 1024) {
+      setDrawerOpen(false);
+    }
+  }, []);
+
+  const refreshMeetingsList = useCallback(
+    async (folderOverride?: string, queryOverride?: string) => {
+      const f = folderOverride ?? activeFolder;
+      const q = queryOverride ?? searchQuery;
+      const [list, fl] = await Promise.all([
+        api.listMeetings(f, q),
+        api.listFolders(),
+      ]);
+      setMeetings(list);
+      setFolders(fl);
+      return list;
+    },
+    [activeFolder, searchQuery]
+  );
+
+  const loadMeeting = useCallback(
+    async (id: string) => {
+      try {
+        const d = await api.getMeetingDetail(id);
+        setDetail(d);
+        setSelectedMeetingId(id);
+      } catch (err) {
+        showToast(MESSAGES[localeRef.current].toastLoadError(String(err)));
+      }
+    },
+    [showToast]
+  );
+
+  // Initial bootstrap
+  useEffect(() => {
+    let mounted = true;
+    (async () => {
+      try {
+        const [
+          loadedSettings,
+          loadedTemplates,
+          loadedDevices,
+          loadedModels,
+          loadedDiag,
+          loadedRec,
+          loadedApps,
+          loadedProviders,
+          loadedProviderConfigs,
+          list,
+          fl,
+        ] = await Promise.all([
+          api.getSettings(),
+          api.listTemplates(),
+          api.listAudioDevices(),
+          api.listWhisperModels(),
+          api.getSystemDiagnostics(),
+          api.getRecordingStatus(),
+          api.listActiveCallApps(),
+          api.listTicketProviders(),
+          api.listProviderConfigs(),
+          api.listMeetings("Todas", ""),
+          api.listFolders(),
+        ]);
+
+        if (!mounted) return;
+        setSettings({
+          ...DEFAULT_SETTINGS,
+          ...loadedSettings,
+          uiLanguage: normalizeLocale(loadedSettings.uiLanguage),
+        });
+        setTemplates(loadedTemplates);
+        setAudioDevices(loadedDevices);
+        setModels(loadedModels);
+        setDiagnostics(loadedDiag);
+        setRecordingStatus(loadedRec);
+        setActiveCallApps(loadedApps);
+        setProviders(loadedProviders);
+        setProviderConfigs(loadedProviderConfigs);
+        setMeetings(list);
+        setFolders(fl);
+
+        if (list.length > 0) {
+          const firstDetail = await api.getMeetingDetail(list[0].id);
+          if (mounted) {
+            setDetail(firstDetail);
+            setSelectedMeetingId(list[0].id);
+          }
+        }
+      } catch (err) {
+        if (mounted) {
+          showToast(MESSAGES[localeRef.current].toastStartError(String(err)));
+        }
+      }
+    })();
+
+    return () => {
+      mounted = false;
+    };
+  }, [showToast]);
+
+  useEffect(() => {
+    const timer = window.setInterval(async () => {
+      try {
+        const apps = await api.listActiveCallApps();
+        setActiveCallApps(apps);
+      } catch {
+        // Ignore transient poll errors
+      }
+    }, 6000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      refreshMeetingsList(activeFolder, searchQuery);
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [activeFolder, searchQuery, refreshMeetingsList]);
+
+  useEffect(() => {
+    let unlistenSeg: (() => void) | undefined;
+    let unlistenLevels: (() => void) | undefined;
+    let unlistenSpk: (() => void) | undefined;
+    let unlistenModel: (() => void) | undefined;
+
+    (async () => {
+      unlistenSeg = await api.onTranscriptSegment((seg: TranscriptSegment) => {
+        setDetail((prev) => {
+          if (!prev || prev.meeting.id !== seg.meetingId) return prev;
+          if (prev.segments.some((s) => s.id === seg.id)) return prev;
+          const nextTalkSecs = Math.max(0.3, (seg.endMs - seg.startMs) / 1000);
+          const updatedSpeakers = prev.speakers.map((s) =>
+            s.id === seg.speakerId
+              ? {
+                  ...s,
+                  totalTalkSecs: s.totalTalkSecs + nextTalkSecs,
+                  segmentCount: s.segmentCount + 1,
+                }
+              : s
+          );
+          return {
+            ...prev,
+            speakers: updatedSpeakers,
+            segments: [...prev.segments, seg],
+          };
+        });
+        refreshMeetingsList();
+      });
+
+      unlistenLevels = await api.onAudioLevels((ev: AudioLevelsEvent) => {
+        setAudioLevels(ev);
+      });
+
+      unlistenSpk = await api.onSpeakersUpdated((meetingId: string) => {
+        if (selectedIdRef.current === meetingId) {
+          api.getMeetingDetail(meetingId).then(setDetail).catch(() => {});
+        }
+      });
+
+      unlistenModel = await api.onModelDownloadProgress(
+        (p: ModelDownloadProgress) => {
+          setDownloadProgress((prev) => ({ ...prev, [p.modelId]: p }));
+          if (p.done) {
+            api.listWhisperModels().then(setModels).catch(() => {});
+            api.getSystemDiagnostics().then(setDiagnostics).catch(() => {});
+            showToast(MESSAGES[localeRef.current].toastModelReady);
+          }
+        }
+      );
+    })();
+
+    return () => {
+      unlistenSeg?.();
+      unlistenLevels?.();
+      unlistenSpk?.();
+      unlistenModel?.();
+    };
+  }, [refreshMeetingsList, showToast]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey)) return;
+      if (e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+      } else if (e.key.toLowerCase() === "n") {
+        e.preventDefault();
+        handleCreateMeeting();
+      } else if (e.key === "\\") {
+        e.preventDefault();
+        setDrawerOpen((v) => !v);
+      } else if (e.key === ",") {
+        e.preventDefault();
+        openSettings("general");
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  });
+
+  const handleCreateMeeting = async (
+    title?: string,
+    platform?: string
+  ): Promise<MeetingDetail | null> => {
+    try {
+      const folder = activeFolder === "Todas" ? "General" : activeFolder;
+      const created = await api.createMeeting(
+        title ?? t.newMeetingDefaultTitle,
+        platform,
+        folder
+      );
+      setDetail(created);
+      setSelectedMeetingId(created.meeting.id);
+      await refreshMeetingsList();
+      return created;
+    } catch (err) {
+      showToast(t.toastCreateError(String(err)));
+      return null;
+    }
+  };
+
+  const handleRecordDetectedCall = async (app: ActiveCallApp) => {
+    const nowLabel = new Intl.DateTimeFormat(
+      locale === "en" ? "en-US" : "es-ES",
+      {
+        hour: "2-digit",
+        minute: "2-digit",
+      }
+    ).format(new Date());
+    const created = await handleCreateMeeting(
+      t.detectedCallTitle(app.displayName, nowLabel),
+      app.platform
+    );
+    if (!created) return;
+    try {
+      const st = await api.startRecording(created.meeting.id, 0);
+      setRecordingStatus(st);
+      setDrawerOpen(true);
+      if (st.warning) showToast(st.warning);
+    } catch (err) {
+      showToast(String(err));
+    }
+  };
+
+  const handleUpdateField = (patch: {
+    title?: string;
+    rawNotes?: string;
+    enhancedNotes?: string;
+    platform?: string;
+    folder?: string;
+    language?: string;
+    templateId?: string;
+  }) => {
+    if (!detail) return;
+    const meetingId = detail.meeting.id;
+
+    setDetail((prev) =>
+      prev
+        ? {
+            ...prev,
+            meeting: {
+              ...prev.meeting,
+              ...patch,
+              updatedAt: new Date().toISOString(),
+            },
+          }
+        : prev
+    );
+
+    pendingPatchRef.current = { ...pendingPatchRef.current, ...patch };
+    setSaveState("saving");
+
+    if (saveTimerRef.current) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+
+    const flush = async () => {
+      const payload = { id: meetingId, ...pendingPatchRef.current };
+      pendingPatchRef.current = {};
+      try {
+        await api.updateMeeting(payload);
+        setSaveState("saved");
+        refreshMeetingsList();
+      } catch (err) {
+        showToast(MESSAGES[localeRef.current].toastSaveError(String(err)));
+      }
+    };
+
+    if (patch.language !== undefined || patch.platform !== undefined) {
+      void flush();
+    } else {
+      saveTimerRef.current = window.setTimeout(() => {
+        saveTimerRef.current = null;
+        void flush();
+      }, 350);
+    }
+  };
+
+  const handleDeleteMeeting = async () => {
+    if (!detail) return;
+    const idToDelete = detail.meeting.id;
+    try {
+      await api.deleteMeeting(idToDelete);
+      const list = await refreshMeetingsList();
+      if (list.length > 0) {
+        await loadMeeting(list[0].id);
+      } else {
+        setDetail(null);
+        setSelectedMeetingId(null);
+      }
+    } catch (err) {
+      showToast(t.toastDeleteError(String(err)));
+    }
+  };
+
+  const handleStartRecording = async () => {
+    if (!detail) return;
+    try {
+      if (Object.keys(pendingPatchRef.current).length > 0) {
+        if (saveTimerRef.current) {
+          window.clearTimeout(saveTimerRef.current);
+          saveTimerRef.current = null;
+        }
+        const payload = { id: detail.meeting.id, ...pendingPatchRef.current };
+        pendingPatchRef.current = {};
+        await api.updateMeeting(payload);
+        setSaveState("saved");
+      }
+
+      const st = await api.startRecording(detail.meeting.id, 0);
+      setRecordingStatus(st);
+      setDrawerOpen(true);
+      if (st.warning) showToast(st.warning);
+      refreshMeetingsList();
+    } catch (err) {
+      showToast(String(err));
+    }
+  };
+
+  const handleTogglePause = async () => {
+    try {
+      const st = await api.togglePauseRecording();
+      setRecordingStatus(st);
+    } catch (err) {
+      showToast(String(err));
+    }
+  };
+
+  const handleStopRecording = async () => {
+    try {
+      const st = await api.stopRecording();
+      setRecordingStatus(st);
+      setAudioLevels(null);
+      if (selectedMeetingId) {
+        await loadMeeting(selectedMeetingId);
+      }
+      await refreshMeetingsList();
+    } catch (err) {
+      showToast(String(err));
+    }
+  };
+
+  const handleEnhanceNotes = async (templateId: string) => {
+    if (!detail) return;
+    setIsEnhancing(true);
+    try {
+      const updated = await api.enhanceNotes(detail.meeting.id, templateId);
+      setDetail((prev) => (prev ? { ...prev, meeting: updated } : prev));
+      await refreshMeetingsList();
+    } catch (err) {
+      showToast(String(err));
+    } finally {
+      setIsEnhancing(false);
+    }
+  };
+
+  const handleImportAudio = async () => {
+    if (!detail) return;
+    setIsImportingAudio(true);
+    try {
+      const updated = await api.pickAndImportAudio(detail.meeting.id);
+      if (updated) {
+        setDetail(updated);
+        await refreshMeetingsList();
+        showToast(
+          t.toastImportDone(updated.segments.length, updated.speakers.length)
+        );
+      }
+    } catch (err) {
+      showToast(String(err));
+    } finally {
+      setIsImportingAudio(false);
+    }
+  };
+
+  const handleRenameSpeaker = async (
+    speakerId: string,
+    newLabel: string,
+    newColor?: string
+  ) => {
+    await api.renameSpeaker(speakerId, newLabel, newColor);
+    if (selectedMeetingId) {
+      await loadMeeting(selectedMeetingId);
+    }
+  };
+
+  const handleMergeSpeakers = async (sourceId: string, targetId: string) => {
+    await api.mergeSpeakers(sourceId, targetId);
+    if (selectedMeetingId) {
+      await loadMeeting(selectedMeetingId);
+      await refreshMeetingsList();
+    }
+  };
+
+  const handleReassignSegment = async (
+    segmentId: string,
+    newSpeakerId: string
+  ) => {
+    await api.reassignSegmentSpeaker(segmentId, newSpeakerId);
+    if (selectedMeetingId) {
+      await loadMeeting(selectedMeetingId);
+    }
+  };
+
+  const handleUpdateSegmentText = async (
+    segmentId: string,
+    newText: string
+  ) => {
+    await api.updateSegmentText(segmentId, newText);
+    if (selectedMeetingId) {
+      await loadMeeting(selectedMeetingId);
+    }
+  };
+
+  const handleCiteSegment = (seg: TranscriptSegment) => {
+    if (!detail) return;
+    const quoteLine = `- ${seg.speakerLabel}: "${seg.text}"`;
+    const nextNotes = detail.meeting.rawNotes.trim()
+      ? `${detail.meeting.rawNotes.trimEnd()}\n${quoteLine}`
+      : quoteLine;
+    handleUpdateField({ rawNotes: nextNotes });
+    showToast(t.toastCited(seg.speakerLabel));
+  };
+
+  // =========================================================================
+  // Action Items & Ticket Creation Handlers
+  // =========================================================================
+
+  const handleExtractActions = async () => {
+    if (!detail) return;
+    setIsExtractingActions(true);
+    try {
+      const beforeCount = detail.actionItems.length;
+      const updatedList = await api.extractActionItems(detail.meeting.id);
+      setDetail((prev) =>
+        prev ? { ...prev, actionItems: updatedList } : prev
+      );
+      const added = Math.max(0, updatedList.length - beforeCount);
+      showToast(t.toastExtractedActions(added));
+    } catch (err) {
+      showToast(String(err));
+    } finally {
+      setIsExtractingActions(false);
+    }
+  };
+
+  const handleAddManualAction = async () => {
+    if (!detail) return;
+    try {
+      const created = await api.createActionItem({
+        meetingId: detail.meeting.id,
+        title:
+          locale === "en" ? "New action item" : "Nuevo action item",
+        description:
+          locale === "en"
+            ? `Created from **${detail.meeting.title}**.`
+            : `Creado desde **${detail.meeting.title}**.`,
+        priority: "medium",
+      });
+      setDetail((prev) =>
+        prev
+          ? { ...prev, actionItems: [...prev.actionItems, created] }
+          : prev
+      );
+    } catch (err) {
+      showToast(String(err));
+    }
+  };
+
+  const handleCreateActionFromSegment = async (seg: TranscriptSegment) => {
+    if (!detail) return;
+    try {
+      const ts = formatTimestampMs(seg.startMs);
+      const created = await api.createActionItem({
+        meetingId: detail.meeting.id,
+        title: seg.text.length > 90 ? `${seg.text.slice(0, 87)}...` : seg.text,
+        description:
+          locale === "en"
+            ? `From **${detail.meeting.title}** ([${ts}] ${seg.speakerLabel}):\n\n> "${seg.text}"`
+            : `Desde **${detail.meeting.title}** ([${ts}] ${seg.speakerLabel}):\n\n> "${seg.text}"`,
+        assignee: seg.speakerLabel,
+        priority: "medium",
+        sourceSegmentId: seg.id,
+        sourceQuote: `[${ts}] ${seg.speakerLabel}: ${seg.text}`,
+      });
+      setDetail((prev) =>
+        prev
+          ? { ...prev, actionItems: [...prev.actionItems, created] }
+          : prev
+      );
+      showToast(t.toastActionAdded);
+    } catch (err) {
+      showToast(String(err));
+    }
+  };
+
+  const handleUpdateActionItem = async (payload: UpdateActionItemPayload) => {
+    try {
+      const updated = await api.updateActionItem(payload);
+      setDetail((prev) =>
+        prev
+          ? {
+              ...prev,
+              actionItems: prev.actionItems.map((a) =>
+                a.id === updated.id ? updated : a
+              ),
+            }
+          : prev
+      );
+    } catch (err) {
+      showToast(String(err));
+    }
+  };
+
+  const handleDeleteActionItem = async (id: string) => {
+    try {
+      await api.deleteActionItem(id);
+      setDetail((prev) =>
+        prev
+          ? {
+              ...prev,
+              actionItems: prev.actionItems.filter((a) => a.id !== id),
+            }
+          : prev
+      );
+    } catch (err) {
+      showToast(String(err));
+    }
+  };
+
+  const handleCreateTickets = async (requests: CreateTicketRequest[]) => {
+    const createdItems: ActionItem[] = [];
+    for (const req of requests) {
+      const updated = await api.createTicketFromActionItem(req);
+      createdItems.push(updated);
+      setDetail((prev) =>
+        prev
+          ? {
+              ...prev,
+              actionItems: prev.actionItems.map((a) =>
+                a.id === updated.id ? updated : a
+              ),
+            }
+          : prev
+      );
+    }
+    if (createdItems.length === 1 && createdItems[0].ticketExternalId) {
+      showToast(t.toastTicketCreated(createdItems[0].ticketExternalId));
+    } else if (createdItems.length > 1) {
+      showToast(t.toastBatchCreated(createdItems.length));
+    }
+  };
+
+  const handleSaveSettings = async (next: AppSettings) => {
+    const saved = await api.saveSettings(next);
+    setSettings(saved);
+    const diag = await api.getSystemDiagnostics();
+    setDiagnostics(diag);
+  };
+
+  const handleSaveProviderConfigs = async (configs: ProviderConfig[]) => {
+    const savedList: ProviderConfig[] = [];
+    for (const cfg of configs) {
+      const saved = await api.saveProviderConfig(cfg);
+      savedList.push(saved);
+    }
+    setProviderConfigs(savedList);
+  };
+
+  const handleChangeUiLanguage = async (lang: UiLocale) => {
+    const next = { ...settings, uiLanguage: lang };
+    setSettings(next);
+    const saved = await api.saveSettings(next);
+    setSettings(saved);
+  };
+
+  const handleChangeTheme = async (theme: "light" | "dark") => {
+    const next = { ...settings, theme };
+    setSettings(next);
+    const saved = await api.saveSettings(next);
+    setSettings(saved);
+  };
+
+  const handleToggleTheme = async () => {
+    await handleChangeTheme(settings.theme === "dark" ? "light" : "dark");
+  };
+
+  const handleDownloadModel = async (modelId: string) => {
+    setDownloadProgress((prev) => ({
+      ...prev,
+      [modelId]: {
+        modelId,
+        downloadedBytes: 0,
+        totalBytes: 1,
+        percent: 1,
+        done: false,
+        error: null,
+      },
+    }));
+    try {
+      await api.downloadModel(modelId);
+      const updated = await api.listWhisperModels();
+      setModels(updated);
+      const diag = await api.getSystemDiagnostics();
+      setDiagnostics(diag);
+    } catch (err) {
+      setDownloadProgress((prev) => ({
+        ...prev,
+        [modelId]: {
+          modelId,
+          downloadedBytes: 0,
+          totalBytes: 1,
+          percent: 0,
+          done: false,
+          error: String(err),
+        },
+      }));
+      showToast(t.toastModelError(String(err)));
+    }
+  };
+
+  const whisperReady =
+    diagnostics?.whisperReady ?? models.some((m) => m.downloaded);
+
+  return (
+    <I18nProvider locale={locale}>
+      <div className="relative flex h-full w-full overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+        {/* Desktop Left Sidebar */}
+        <div className="hidden h-full w-[248px] shrink-0 lg:block">
+          <Sidebar
+            meetings={meetings}
+            folders={folders}
+            selectedMeetingId={selectedMeetingId}
+            activeFolder={activeFolder}
+            searchQuery={searchQuery}
+            recordingMeetingId={
+              recordingStatus.isRecording ? recordingStatus.meetingId : null
+            }
+            activeCallApps={activeCallApps}
+            whisperReady={whisperReady}
+            theme={settings.theme}
+            searchInputRef={searchInputRef}
+            onSelectMeeting={loadMeeting}
+            onCreateMeeting={() => handleCreateMeeting()}
+            onRecordDetectedCall={handleRecordDetectedCall}
+            onChangeFolder={setActiveFolder}
+            onChangeSearch={setSearchQuery}
+            onOpenSettings={() => openSettings("general")}
+            onToggleTheme={handleToggleTheme}
+          />
+        </div>
+
+        {/* Mobile Sidebar Overlay */}
+        {mobileSidebarOpen && (
+          <div
+            className="fixed inset-0 z-40 flex bg-black/35 lg:hidden"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setMobileSidebarOpen(false);
+            }}
+          >
+            <div className="h-full w-[280px] max-w-[85vw]">
+              <Sidebar
+                meetings={meetings}
+                folders={folders}
+                selectedMeetingId={selectedMeetingId}
+                activeFolder={activeFolder}
+                searchQuery={searchQuery}
+                recordingMeetingId={
+                  recordingStatus.isRecording ? recordingStatus.meetingId : null
+                }
+                activeCallApps={activeCallApps}
+                whisperReady={whisperReady}
+                theme={settings.theme}
+                searchInputRef={searchInputRef}
+                onSelectMeeting={loadMeeting}
+                onCreateMeeting={() => handleCreateMeeting()}
+                onRecordDetectedCall={handleRecordDetectedCall}
+                onChangeFolder={setActiveFolder}
+                onChangeSearch={setSearchQuery}
+                onOpenSettings={() => {
+                  setMobileSidebarOpen(false);
+                  openSettings("general");
+                }}
+                onToggleTheme={handleToggleTheme}
+                onCloseMobile={() => setMobileSidebarOpen(false)}
+              />
+            </div>
+          </div>
+        )}
+
+        {/* Center Note Canvas */}
+        <NoteWorkspace
+          detail={detail}
+          templates={templates}
+          defaultLanguage={settings.language}
+          recordingStatus={recordingStatus}
+          audioLevels={audioLevels}
+          isEnhancing={isEnhancing}
+          saveState={saveState}
+          drawerOpen={drawerOpen}
+          onUpdateField={handleUpdateField}
+          onDeleteMeeting={handleDeleteMeeting}
+          onStartRecording={handleStartRecording}
+          onTogglePause={handleTogglePause}
+          onStopRecording={handleStopRecording}
+          onEnhanceNotes={handleEnhanceNotes}
+          onExportMarkdown={() =>
+            detail
+              ? api.exportMeetingMarkdown(detail.meeting.id)
+              : Promise.resolve("")
+          }
+          onToggleDrawer={() => setDrawerOpen((v) => !v)}
+          onOpenMobileSidebar={() => setMobileSidebarOpen(true)}
+          onOpenSettings={() => openSettings("whisper")}
+          onCreateMeeting={() => handleCreateMeeting()}
+        />
+
+        {/* Right Collapsible Transcript, Actions, Speakers & Ask Drawer */}
+        {drawerOpen && detail && (
+          <div className="fixed inset-y-0 right-0 z-30 w-[372px] max-w-[94vw] shadow-xl xl:static xl:z-auto xl:w-[376px] xl:shrink-0 xl:shadow-none">
+            <TranscriptDrawer
+              detail={detail}
+              isRecordingThis={
+                recordingStatus.isRecording &&
+                recordingStatus.meetingId === detail.meeting.id
+              }
+              isImportingAudio={isImportingAudio}
+              isExtractingActions={isExtractingActions}
+              onClose={() => setDrawerOpen(false)}
+              onRenameSpeaker={handleRenameSpeaker}
+              onMergeSpeakers={handleMergeSpeakers}
+              onReassignSegment={handleReassignSegment}
+              onUpdateSegmentText={handleUpdateSegmentText}
+              onCiteSegment={handleCiteSegment}
+              onCreateActionFromSegment={handleCreateActionFromSegment}
+              onExtractActions={handleExtractActions}
+              onAddManualAction={handleAddManualAction}
+              onUpdateActionItem={handleUpdateActionItem}
+              onDeleteActionItem={handleDeleteActionItem}
+              onOpenTicketModal={setTicketModalItems}
+              onOpenTicketUrl={(url) => void api.openExternalUrl(url)}
+              onImportAudio={handleImportAudio}
+              onAskQuestion={(q, history) =>
+                api.askMeeting(detail.meeting.id, q, history)
+              }
+            />
+          </div>
+        )}
+
+        {/* Review & Create Ticket Modal (GitHub, Linear, and future providers) */}
+        <TicketCreateModal
+          items={ticketModalItems}
+          providers={providers}
+          providerConfigs={providerConfigs}
+          onClose={() => setTicketModalItems([])}
+          onOpenIntegrations={() => openSettings("integrations")}
+          onCreateTickets={handleCreateTickets}
+        />
+
+        {/* Settings Modal */}
+        <SettingsModal
+          open={settingsOpen}
+          initialTab={settingsInitialTab}
+          settings={settings}
+          audioDevices={audioDevices}
+          models={models}
+          downloadProgress={downloadProgress}
+          diagnostics={diagnostics}
+          providers={providers}
+          providerConfigs={providerConfigs}
+          onClose={() => setSettingsOpen(false)}
+          onSaveSettings={handleSaveSettings}
+          onSaveProviderConfigs={handleSaveProviderConfigs}
+          onChangeUiLanguage={handleChangeUiLanguage}
+          onChangeTheme={handleChangeTheme}
+          onDownloadModel={handleDownloadModel}
+        />
+
+        {/* Toast Notification */}
+        {toast && (
+          <div className="fixed right-5 top-5 z-50 max-w-sm rounded-xl border border-[var(--border)] bg-[var(--bg-surface)] px-4 py-2.5 text-scale-sm text-[var(--text-primary)] shadow-lg">
+            {toast}
+          </div>
+        )}
+      </div>
+    </I18nProvider>
+  );
+}
+
+export default App;

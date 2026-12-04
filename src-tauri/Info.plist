@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>BranFlow necesita acceso a tu micrófono para transcribir tu voz localmente y separarla de los demás participantes de la llamada.</string>
+    <key>NSAudioCaptureUsageDescription</key>
+    <string>BranFlow captura el audio del sistema localmente para transcribir Google Meet, Zoom y otras llamadas desde tu equipo.</string>
+</dict>
+</plist>

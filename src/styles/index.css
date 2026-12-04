@@ -1,0 +1,155 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: light;
+  --bg-canvas: #fbfbf9;
+  --bg-sidebar: #f3f3ef;
+  --bg-surface: #ffffff;
+  --bg-subtle: #ecece6;
+  --bg-hover: #e7e7e0;
+  --border: #e4e4dd;
+  --border-strong: #d4d4cb;
+  --text-primary: #181816;
+  --text-secondary: #585852;
+  --text-muted: #6e6e66;
+  --accent: #1f6f54;
+  --accent-hover: #185842;
+  --accent-soft: #e7f3ee;
+  --accent-ink: #ffffff;
+  --recording: #c83e32;
+  --recording-soft: #fbeceb;
+  --shadow-float: 0 10px 30px -10px rgba(24, 24, 22, 0.14), 0 2px 6px rgba(24, 24, 22, 0.06);
+
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+  --font-serif: "Newsreader", Georgia, "Times New Roman", serif;
+
+  --text-sm: 0.8125rem;   /* 13px */
+  --text-body: 0.9375rem; /* 15px */
+  --text-heading: 1.125rem; /* 18px */
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg-canvas: #141413;
+  --bg-sidebar: #1b1b19;
+  --bg-surface: #22221f;
+  --bg-subtle: #2a2a26;
+  --bg-hover: #32322d;
+  --border: #2f2f2a;
+  --border-strong: #3f3f38;
+  --text-primary: #f2f2ec;
+  --text-secondary: #b1b1a7;
+  --text-muted: #8f8f86;
+  --accent: #3ea780;
+  --accent-hover: #4ebc93;
+  --accent-soft: #1a3329;
+  --accent-ink: #0c1914;
+  --recording: #e45d51;
+  --recording-soft: #361c19;
+  --shadow-float: 0 12px 32px -10px rgba(0, 0, 0, 0.5), 0 2px 8px rgba(0, 0, 0, 0.35);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: var(--text-body);
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+}
+
+.font-editorial {
+  font-family: var(--font-serif);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.text-scale-sm {
+  font-size: var(--text-sm);
+  line-height: 1.45;
+}
+
+.text-scale-body {
+  font-size: var(--text-body);
+  line-height: 1.65;
+}
+
+.text-scale-heading {
+  font-size: var(--text-heading);
+  line-height: 1.35;
+}
+
+.cn-transition {
+  transition-property: background-color, border-color, color, opacity, transform;
+  transition-duration: 160ms;
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Native macOS WKWebView ignores vertical padding on <select> unless appearance is none */
+@layer base {
+  select {
+    appearance: none;
+    -webkit-appearance: none;
+    background-repeat: no-repeat;
+    background-position: right 0.5rem center;
+    background-size: 14px 14px;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23585852' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    padding-right: 1.75rem;
+  }
+
+  [data-theme="dark"] select {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23b1b1a7' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  }
+}
+
+.cn-select-field {
+  min-height: 2.5rem;
+  padding: 0.5rem 2.25rem 0.5rem 0.75rem;
+  background-position: right 0.75rem center;
+  line-height: 1.4;
+}
+
+.cn-select-compact {
+  min-height: 2rem;
+  padding: 0.3rem 1.85rem 0.3rem 0.65rem;
+  background-position: right 0.5rem center;
+  line-height: 1.35;
+}
+
+/* Custom subtle scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cn-transition {
+    transition-duration: 0ms;
+  }
+}
