@@ -21,18 +21,37 @@ const GitHubIcon: React.FC<{ className?: string }> = ({ className = "h-4 w-4" })
   </svg>
 );
 
-const BrandMark: React.FC = () => (
-  <span
-    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--accent)] text-white"
-    aria-hidden="true"
-  >
-    <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
-      <rect x="2.5" y="5" width="2.2" height="6" rx="1.1" fill="currentColor" />
-      <rect x="6.9" y="2.5" width="2.2" height="11" rx="1.1" fill="currentColor" />
-      <rect x="11.3" y="4.2" width="2.2" height="7.6" rx="1.1" fill="currentColor" />
+const BrandMark: React.FC<{ tone?: "dark" | "light"; className?: string }> = ({
+  tone = "dark",
+  className = "h-7 w-7",
+}) => {
+  const primary = tone === "dark" ? "#F8FAFC" : "#0B1120";
+  return (
+    <svg
+      viewBox="0 0 64 64"
+      fill="none"
+      aria-hidden="true"
+      className={`shrink-0 ${className}`}
+    >
+      <path
+        d="M30.05 5.13L30.05 21.6L7.82 41.05Q4.5 43.96 4.5 39.55L4.5 22.99Q4.5 20 7.08 18.5Z"
+        fill={primary}
+      />
+      <path
+        d="M30.05 58.87L8.03 46.05L21.13 34.59L30.05 42.4Z"
+        fill={primary}
+      />
+      <path
+        d="M33.95 58.87L33.95 42.4L56.18 22.95Q59.5 20.04 59.5 24.45L59.5 41.01Q59.5 44 56.92 45.5Z"
+        fill={primary}
+      />
+      <path
+        d="M33.95 5.13L55.97 17.95L42.87 29.41L33.95 21.6Z"
+        fill="#2563EB"
+      />
     </svg>
-  </span>
-);
+  );
+};
 
 export function App() {
   const [scrolled, setScrolled] = useState(false);
@@ -293,7 +312,7 @@ export function App() {
       <footer className="border-t border-[var(--border-light)] bg-[var(--bg-light)]">
         <div className="mx-auto flex max-w-[1200px] flex-wrap items-center justify-between gap-4 px-5 py-7 sm:px-8 type-sm text-[var(--ink-secondary)]">
           <div className="flex items-center gap-2.5">
-            <BrandMark />
+            <BrandMark tone="light" className="h-6 w-6" />
             <span className="font-display font-bold text-[var(--ink-primary)]">
               BranFlow
             </span>

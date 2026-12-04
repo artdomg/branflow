@@ -4,6 +4,7 @@ import { api } from "../lib/api";
 import { platformLabel } from "../lib/format";
 import { MESSAGES, normalizeLocale, type UiLocale } from "../lib/i18n";
 import type { MeetingPromptPayload } from "../types";
+import { BrandMark } from "./BrandMark";
 
 export const MeetingPromptWindow: React.FC = () => {
   const [payload, setPayload] = useState<MeetingPromptPayload | null>(null);
@@ -167,16 +168,7 @@ export const MeetingPromptWindow: React.FC = () => {
         {/* Top Eyebrow Row */}
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
-            <span
-              className="flex h-5 w-5 shrink-0 items-center justify-center rounded bg-[var(--accent)] text-[var(--accent-ink)]"
-              aria-hidden="true"
-            >
-              <svg width="11" height="11" viewBox="0 0 16 16" fill="none">
-                <rect x="2.5" y="5" width="2.2" height="6" rx="1.1" fill="currentColor" />
-                <rect x="6.9" y="2.5" width="2.2" height="11" rx="1.1" fill="currentColor" />
-                <rect x="11.3" y="4.2" width="2.2" height="7.6" rx="1.1" fill="currentColor" />
-              </svg>
-            </span>
+            <BrandMark className="h-5 w-5" />
             <span className="inline-flex items-center gap-1 truncate text-scale-sm font-medium text-[var(--text-secondary)]">
               <Calendar className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
               <span className="truncate">{timingLabel}</span>

@@ -1,4 +1,5 @@
 import React, { useMemo } from "react";
+import { BrandMark } from "./BrandMark";
 import {
   Calendar,
   Folder,
@@ -125,16 +126,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         }`}
       >
         <div className="flex items-center gap-2.5" data-tauri-drag-region>
-          <span
-            className="flex h-6 w-6 items-center justify-center rounded-md bg-[var(--accent)] text-[var(--accent-ink)]"
-            aria-hidden="true"
-          >
-            <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
-              <rect x="2.5" y="5" width="2.2" height="6" rx="1.1" fill="currentColor" />
-              <rect x="6.9" y="2.5" width="2.2" height="11" rx="1.1" fill="currentColor" />
-              <rect x="11.3" y="4.2" width="2.2" height="7.6" rx="1.1" fill="currentColor" />
-            </svg>
-          </span>
+          <BrandMark className="h-6 w-6" />
           <span className="font-editorial text-[1.25rem] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
             BranFlow
           </span>
