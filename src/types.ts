@@ -261,6 +261,7 @@ export interface AppSettings {
   llmModel: string;
   llmApiKey: string;
   aiCliConfigs: Record<string, AiCliConfig>;
+  actionExtractionContext: string;
   theme: "light" | "dark" | string;
   userDisplayName: string;
   closeToTray: boolean;

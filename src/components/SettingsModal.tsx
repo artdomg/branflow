@@ -1536,6 +1536,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                 )}
               </div>
+
+              {/* Standing Default Focus Context for Action Item Extraction */}
+              <div className="border-t border-[var(--border)] pt-4 space-y-1.5">
+                <label className="block text-scale-sm font-medium text-[var(--text-primary)]">
+                  {t.settingsActionContextTitle}
+                </label>
+                <p className="text-scale-sm text-[var(--text-secondary)]">
+                  {t.settingsActionContextHelp}
+                </p>
+                <textarea
+                  rows={3}
+                  value={draft.actionExtractionContext ?? ""}
+                  onChange={(e) =>
+                    update("actionExtractionContext", e.target.value)
+                  }
+                  placeholder={t.settingsActionContextPlaceholder}
+                  className="mt-1.5 w-full resize-y rounded-lg border border-[var(--border)] bg-[var(--bg-canvas)] px-3 py-2 text-scale-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                />
+              </div>
             </div>
           )}
 

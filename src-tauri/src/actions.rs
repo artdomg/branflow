@@ -31,20 +31,265 @@ struct LlmExtractedItem {
     source_quote: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ActionLanguageMode {
+    MatchTranscript { detected: Option<String> },
+    Explicit(String),
+}
+
+impl ActionLanguageMode {
+    pub fn fallback_code<'a>(&'a self, ui_language: &'a str) -> &'a str {
+        match self {
+            ActionLanguageMode::Explicit(code) => code.as_str(),
+            ActionLanguageMode::MatchTranscript {
+                detected: Some(code),
+            } => code.as_str(),
+            ActionLanguageMode::MatchTranscript { detected: None } => ui_language,
+        }
+    }
+}
+
+pub fn normalize_language_code(raw: &str) -> Option<String> {
+    let clean = raw.trim().to_lowercase();
+    if clean.is_empty() || clean == "auto" || clean == "transcript" {
+        return None;
+    }
+    let short = clean.split(['-', '_']).next().unwrap_or(&clean);
+    if short.is_empty() {
+        None
+    } else {
+        Some(short.to_string())
+    }
+}
+
+pub fn language_display_name(code: &str) -> &str {
+    match code {
+        "en" => "English",
+        "es" => "Spanish",
+        "pt" => "Portuguese",
+        "fr" => "French",
+        "de" => "German",
+        "it" => "Italian",
+        other => other,
+    }
+}
+
+/// Lightweight stopword heuristic to infer the dominant spoken language directly from transcript text.
+pub fn detect_dominant_language(text: &str) -> Option<String> {
+    let mut scores: [(&str, u32); 6] = [
+        ("en", 0),
+        ("es", 0),
+        ("pt", 0),
+        ("fr", 0),
+        ("de", 0),
+        ("it", 0),
+    ];
+
+    for raw_token in text.split(|c: char| !c.is_alphabetic() && c != '\'') {
+        if raw_token.len() < 2 {
+            continue;
+        }
+        let w = raw_token.to_lowercase();
+        let word = w.as_str();
+
+        // English
+        if matches!(
+            word,
+            "the" | "and" | "we" | "will" | "i'll" | "we'll" | "that" | "with" | "this"
+                | "before" | "should" | "need" | "please" | "would" | "you" | "they" | "their"
+                | "from" | "have" | "about" | "after" | "let's"
+        ) {
+            scores[0].1 += 2;
+        } else if matches!(word, "to" | "of" | "for" | "is" | "are" | "can" | "our" | "your" | "it")
+        {
+            scores[0].1 += 1;
+        }
+
+        // Spanish
+        if matches!(
+            word,
+            "los" | "las" | "del" | "también" | "tambien" | "vamos" | "necesitamos" | "tenemos"
+                | "hay" | "pero" | "está" | "esta" | "este" | "esto" | "porque" | "antes"
+                | "después" | "despues" | "revisar" | "preparar" | "yo" | "nosotros"
+        ) {
+            scores[1].1 += 2;
+        } else if matches!(word, "para" | "por" | "con" | "una" | "que" | "enviar") {
+            scores[1].1 += 1;
+        }
+
+        // Portuguese
+        if matches!(
+            word,
+            "não" | "nao" | "você" | "voce" | "também" | "então" | "entao" | "precisamos" | "isso"
+                | "pelo" | "pela" | "dos" | "fazer" | "reunião" | "reuniao" | "nosso" | "nossa"
+                | "ações"
+        ) {
+            scores[2].1 += 2;
+        } else if matches!(word, "com" | "das" | "para" | "uma" | "que" | "enviar") {
+            scores[2].1 += 1;
+        }
+
+        // French
+        if matches!(
+            word,
+            "les" | "des" | "nous" | "vous" | "dans" | "avec" | "pour" | "pas" | "mais" | "aussi"
+                | "très" | "tres" | "faut" | "c'est"
+        ) {
+            scores[3].1 += 2;
+        } else if matches!(word, "une" | "sur" | "est") {
+            scores[3].1 += 1;
+        }
+
+        // German
+        if matches!(
+            word,
+            "der" | "die" | "das" | "und" | "wir" | "für" | "fur" | "mit" | "nicht" | "ein"
+                | "eine" | "den" | "dem" | "auf" | "auch" | "noch" | "müssen" | "mussen" | "können"
+                | "konnen" | "bitte"
+        ) {
+            scores[4].1 += 2;
+        }
+
+        // Italian
+        if matches!(
+            word,
+            "gli" | "della" | "delle" | "dello" | "questo" | "questa" | "dobbiamo" | "abbiamo"
+                | "anche" | "sono" | "perché" | "perche" | "può" | "puo"
+        ) {
+            scores[5].1 += 2;
+        } else if matches!(word, "che" | "per" | "non" | "con" | "una") {
+            scores[5].1 += 1;
+        }
+    }
+
+    scores.sort_by(|a, b| b.1.cmp(&a.1));
+    let (best_code, best_score) = scores[0];
+    let (_, second_score) = scores[1];
+    if best_score >= 3 && best_score > second_score {
+        Some(best_code.to_string())
+    } else {
+        None
+    }
+}
+
+pub fn resolve_action_language(
+    detail: &MeetingDetail,
+    settings: &AppSettings,
+    language_override: Option<&str>,
+) -> ActionLanguageMode {
+    if let Some(explicit) = language_override.and_then(normalize_language_code) {
+        return ActionLanguageMode::Explicit(explicit);
+    }
+
+    let transcript_text: String = detail
+        .segments
+        .iter()
+        .map(|s| s.text.as_str())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let source_text = if transcript_text.trim().is_empty() {
+        detail.meeting.raw_notes.as_str()
+    } else {
+        transcript_text.as_str()
+    };
+
+    let detected = detect_dominant_language(source_text)
+        .or_else(|| normalize_language_code(&detail.meeting.language))
+        .or_else(|| normalize_language_code(&settings.language));
+
+    ActionLanguageMode::MatchTranscript { detected }
+}
+
+pub fn resolve_extraction_context(
+    settings: &AppSettings,
+    context_override: Option<&str>,
+) -> Option<String> {
+    let default_ctx = settings.action_extraction_context.trim();
+    let per_call_ctx = context_override.map(str::trim).unwrap_or("");
+    match (default_ctx.is_empty(), per_call_ctx.is_empty()) {
+        (true, true) => None,
+        (false, true) => Some(default_ctx.to_string()),
+        (true, false) => Some(per_call_ctx.to_string()),
+        (false, false) => {
+            if default_ctx.eq_ignore_ascii_case(per_call_ctx) {
+                Some(per_call_ctx.to_string())
+            } else {
+                Some(format!(
+                    "Default user context: {}\nSpecific focus for this meeting: {}",
+                    default_ctx, per_call_ctx
+                ))
+            }
+        }
+    }
+}
+
+pub fn build_extraction_system_prompt(
+    lang_mode: &ActionLanguageMode,
+    focus_context: Option<&str>,
+) -> String {
+    let language_rule = match lang_mode {
+        ActionLanguageMode::Explicit(code) => format!(
+            "CRITICAL OUTPUT LANGUAGE RULE: Write EVERY action item's title, description, and labels strictly in {} (translate from the transcript if the conversation is in another language), while keeping verbatim quotes in sourceQuote in their original spoken language.",
+            language_display_name(code)
+        ),
+        ActionLanguageMode::MatchTranscript {
+            detected: Some(code),
+        } => format!(
+            "CRITICAL OUTPUT LANGUAGE RULE: Write EVERY action item's title, description, and labels in the SAME language as the transcript ({}). Do NOT translate them into any other language.",
+            language_display_name(code)
+        ),
+        ActionLanguageMode::MatchTranscript { detected: None } => {
+            "CRITICAL OUTPUT LANGUAGE RULE: Write EVERY action item's title, description, and labels in the EXACT same language used in the transcript (if bilingual, match the dominant language of the conversation). Do NOT translate them into another language.".to_string()
+        }
+    };
+
+    let focus_rule = match focus_context {
+        Some(ctx) if !ctx.trim().is_empty() => format!(
+            "\nSTRICT RELEVANCE FILTER (USER FOCUS CONTEXT):\n{}\n\
+ONLY extract concrete action items that are directly relevant to this user context and criteria. Actively EXCLUDE tangential tasks, other teams' work, or topics outside this scope. If nothing matches, return [].\n",
+            ctx.trim()
+        ),
+        _ => String::new(),
+    };
+
+    format!(
+        "You are an expert product & engineering PM extracting high-signal, ticket-ready action items from a call transcript and notes.\n\
+{language_rule}{focus_rule}\n\
+Critical consolidation & relevance rules:\n\
+1. Read the ENTIRE transcript from start to finish first to map out the distinct high-level deliverables before creating any tickets.\n\
+2. CONSOLIDATE extended discussions into ONE cohesive ticket: A discussion about the same feature, bug, or task can span many turns and several minutes (debating approach, edge cases, sub-steps, testing, or follow-up details). Do NOT split sub-steps, clarifications, or technical details of the same task into multiple small tickets — merge the entire discussion into ONE well-scoped action item and list the concrete sub-steps or acceptance criteria as a short Markdown checklist (`- [ ] ...`) inside its description.\n\
+3. ONLY SPLIT when tasks are genuinely independent deliverables (separate features/bugs, distinct owners working independently, or separate PRs/issues that would not belong in the same ticket).\n\
+4. BE STRICT ABOUT RELEVANCE: Ignore chitchat, pure status updates (work already completed), vague hypothetical ideas (\"maybe someday we could...\"), rhetorical questions, and minor logistics unless explicitly committed as an actionable task. Fewer, sharper, high-signal tickets are strictly better than noisy lists.\n\
+5. Write crisp imperative ticket titles (<= 85 chars) and structured Markdown descriptions with context, consolidated details/checklist, and verbatim quotes.\n\
+6. Respond ONLY with a valid JSON array (no markdown fences, no commentary) where each object has:\n\
+{{\"title\": string, \"description\": string, \"assignee\": string, \"priority\": \"urgent\"|\"high\"|\"medium\"|\"low\", \"labels\": string[], \"sourceSegmentIndex\": number|null, \"sourceQuote\": string}}."
+    )
+}
+
 /// Analyzes the full meeting transcript & notes to extract well-scoped, ticket-ready action items.
-/// Uses the configured AI CLI/LLM (`claude_cli`, `codex_cli`, `ollama`, `openai_compatible`) to
-/// semantically decide when to SPLIT a multi-task dialogue into separate tickets vs GROUP related
-/// turns into one ticket, falling back automatically to the local clause-aware analyzer offline.
+/// Defaults to the language of the transcript (or an explicit `language_override` if selected),
+/// honors user relevance context (`settings.action_extraction_context` + `context_override`), and
+/// consolidates extended discussions about the same task into a single cohesive ticket.
 pub async fn extract_action_items(
     detail: &MeetingDetail,
     settings: &AppSettings,
+    language_override: Option<&str>,
+    context_override: Option<&str>,
 ) -> Result<ExtractionOutcome> {
+    let lang_mode = resolve_action_language(detail, settings, language_override);
+    let fallback_lang = lang_mode.fallback_code(&settings.ui_language);
+    let focus_context = resolve_extraction_context(settings, context_override);
+
     let (raw_candidates, engine_used, fallback_notice) =
         if is_external_ai_provider(&settings.llm_provider) {
-            match extract_with_ai(detail, settings).await {
+            match extract_with_ai(detail, settings, &lang_mode, focus_context.as_deref()).await {
                 Ok(items) => (items, settings.llm_provider.clone(), None),
                 Err(err) => {
-                    let local = extract_local_clause_aware(detail, &settings.ui_language);
+                    let local = extract_local_clause_aware_with_context(
+                        detail,
+                        fallback_lang,
+                        focus_context.as_deref(),
+                    );
                     (
                         local,
                         "local_builtin".to_string(),
@@ -54,7 +299,11 @@ pub async fn extract_action_items(
             }
         } else {
             (
-                extract_local_clause_aware(detail, &settings.ui_language),
+                extract_local_clause_aware_with_context(
+                    detail,
+                    fallback_lang,
+                    focus_context.as_deref(),
+                ),
                 "local_builtin".to_string(),
                 None,
             )
@@ -88,6 +337,8 @@ pub async fn extract_action_items(
 async fn extract_with_ai(
     detail: &MeetingDetail,
     settings: &AppSettings,
+    lang_mode: &ActionLanguageMode,
+    focus_context: Option<&str>,
 ) -> Result<Vec<CreateActionItemPayload>> {
     let transcript = detail
         .segments
@@ -109,7 +360,6 @@ async fn extract_with_ai(
         return Ok(Vec::new());
     }
 
-    let is_en = settings.ui_language == "en";
     let existing_list = if detail.action_items.is_empty() {
         String::new()
     } else {
@@ -122,30 +372,18 @@ async fn extract_with_ai(
         format!("\nAlready extracted action items (do not duplicate):\n{}\n", titles)
     };
 
-    let system_prompt = if is_en {
-        "You are an expert product & engineering PM extracting ticket-ready action items from a call transcript and notes.\n\
-Critical decomposition rules:\n\
-1. Read the ENTIRE transcript first before deciding what tickets to create.\n\
-2. SPLIT a single spoken turn into MULTIPLE separate atomic action items whenever it contains distinct deliverables, different assignees, or independent tasks.\n\
-3. GROUP multiple turns (even across speakers) into ONE cohesive action item whenever people are clarifying, scoping, or adding details to the same deliverable.\n\
-4. Ignore vague chitchat or pure status updates with no follow-up action.\n\
-5. Write crisp imperative ticket titles (<= 85 chars) and clear Markdown descriptions with context, acceptance notes, and verbatim quotes.\n\
-6. Respond ONLY with a valid JSON array (no markdown fences, no commentary) where each object has:\n\
-{\"title\": string, \"description\": string, \"assignee\": string, \"priority\": \"urgent\"|\"high\"|\"medium\"|\"low\", \"labels\": string[], \"sourceSegmentIndex\": number|null, \"sourceQuote\": string}."
-    } else {
-        "Eres un PM técnico experto extrayendo action items listos para convertirse en tickets de GitHub o Linear a partir de una transcripción y notas.\n\
-Reglas críticas de descomposición:\n\
-1. Analiza TODA la conversación antes de decidir cuántos tickets crear.\n\
-2. SEPARA un solo diálogo en MÚLTIPLES action items atómicos cuando incluya varios entregables distintos, distintos responsables o tareas independientes.\n\
-3. AGRUPA varios turnos (incluso de distintos hablantes) en UN SOLO action item cuando estén detallando o refinando el mismo entregable.\n\
-4. Ignora comentarios generales o saludos sin compromiso concreto.\n\
-5. Redacta títulos concisos en infinitivo (<= 85 caracteres) y descripciones claras en Markdown con contexto, detalles y cita textual.\n\
-6. Responde ÚNICAMENTE con un arreglo JSON válido (sin bloques markdown ni texto extra) donde cada objeto tenga:\n\
-{\"title\": string, \"description\": string, \"assignee\": string, \"priority\": \"urgent\"|\"high\"|\"medium\"|\"low\", \"labels\": string[], \"sourceSegmentIndex\": number|null, \"sourceQuote\": string}."
+    let focus_block = match focus_context {
+        Some(ctx) if !ctx.trim().is_empty() => format!(
+            "\n### User focus & relevance context (extract ONLY items relevant to this):\n{}\n",
+            ctx.trim()
+        ),
+        _ => String::new(),
     };
 
+    let system_prompt = build_extraction_system_prompt(lang_mode, focus_context);
+
     let user_prompt = format!(
-        "Meeting: {}\nPlatform: {}\nProject: {}\n{}\n### User notes:\n{}\n\n### Numbered transcript:\n{}",
+        "Meeting: {}\nPlatform: {}\nProject: {}\n{}{}\n### User notes:\n{}\n\n### Numbered transcript:\n{}",
         detail.meeting.title,
         detail.meeting.platform,
         if detail.meeting.project_target_name.is_empty() {
@@ -153,6 +391,7 @@ Reglas críticas de descomposición:\n\
         } else {
             &detail.meeting.project_target_name
         },
+        focus_block,
         existing_list,
         if detail.meeting.raw_notes.trim().is_empty() {
             "(none)"
@@ -166,7 +405,7 @@ Reglas críticas de descomposición:\n\
         }
     );
 
-    let raw_content = run_ai_prompt(settings, system_prompt, &user_prompt, &[], 0.15).await?;
+    let raw_content = run_ai_prompt(settings, &system_prompt, &user_prompt, &[], 0.15).await?;
     let json_slice = extract_json_array(&raw_content)
         .ok_or_else(|| anyhow!("La respuesta de IA no devolvió un arreglo JSON válido."))?;
     let items: Vec<LlmExtractedItem> = serde_json::from_str(json_slice)
@@ -235,16 +474,59 @@ struct DraftCandidate {
     priority: &'static str,
     source_segment_id: Option<String>,
     source_quote: String,
-    start_ms: i64,
+    last_ms: i64,
     keywords: HashSet<String>,
 }
 
+#[cfg(test)]
 pub fn extract_local_clause_aware(
     detail: &MeetingDetail,
     ui_language: &str,
 ) -> Vec<CreateActionItemPayload> {
+    extract_local_clause_aware_with_context(detail, ui_language, None)
+}
+
+/// Extracts basic exclusion terms after phrases like "ignora ...", "sin ...", "ignore ...", "exclude ...".
+fn extract_excluded_terms(focus_context: Option<&str>) -> Vec<String> {
+    let Some(ctx) = focus_context else {
+        return Vec::new();
+    };
+    let lower = ctx.to_lowercase();
+    let markers = [
+        "ignora ",
+        "ignorar ",
+        "sin ",
+        "excepto ",
+        "omitir ",
+        "omitiendo ",
+        "ignore ",
+        "exclude ",
+        "skip ",
+        "excluding ",
+    ];
+    let mut terms = Vec::new();
+    for marker in markers {
+        if let Some(pos) = lower.find(marker) {
+            let tail = &lower[pos + marker.len()..];
+            let clause = tail.split(['.', ';', '\n']).next().unwrap_or(tail);
+            for kw in extract_keywords(clause) {
+                if kw.len() >= 4 && !terms.contains(&kw) {
+                    terms.push(kw);
+                }
+            }
+        }
+    }
+    terms
+}
+
+pub fn extract_local_clause_aware_with_context(
+    detail: &MeetingDetail,
+    ui_language: &str,
+    focus_context: Option<&str>,
+) -> Vec<CreateActionItemPayload> {
     let is_en = ui_language == "en";
     let speaker_names: Vec<String> = detail.speakers.iter().map(|s| s.label.clone()).collect();
+    let excluded_terms = extract_excluded_terms(focus_context);
     let mut drafts: Vec<DraftCandidate> = Vec::new();
 
     let action_cues = [
@@ -321,6 +603,13 @@ pub fn extract_local_clause_aware(
                 continue;
             }
 
+            let keywords = extract_keywords(&clause);
+            if !excluded_terms.is_empty()
+                && excluded_terms.iter().any(|ex| lower.contains(ex.as_str()))
+            {
+                continue;
+            }
+
             // Detect delegated assignee if another participant is named in this clause
             let assignee = infer_clause_assignee(&clause, &seg.speaker_label, &speaker_names);
             let priority = infer_priority(&lower);
@@ -331,28 +620,46 @@ pub fn extract_local_clause_aware(
                 clause.trim()
             );
             let description = build_clause_description(detail, seg, &clause, &assignee, is_en);
-            let keywords = extract_keywords(&title);
 
-            // Check if this clause elaborates the immediately preceding candidate within 25s
-            // (same topic + same/compatible owner) -> GROUP into 1 richer action item!
+            // Consolidate extended discussions about the SAME deliverable (up to 12 minutes apart)
+            // instead of over-fragmenting one ongoing topic into many small micro-tasks.
             let should_merge_idx = drafts.iter().rposition(|prev| {
-                let close_in_time = (seg.start_ms - prev.start_ms).abs() <= 25_000;
-                let different_segment = prev.source_segment_id.as_deref() != Some(seg.id.as_str());
-                let overlap = keywords
+                let elapsed_ms = (seg.start_ms - prev.last_ms).abs();
+                let within_discussion = elapsed_ms <= 720_000;
+                if !within_discussion {
+                    return false;
+                }
+                let shared: Vec<&String> = keywords
                     .iter()
                     .filter(|k| prev.keywords.contains(*k))
-                    .count();
+                    .collect();
+                let overlap = shared.len();
+                let union_len = prev.keywords.len() + keywords.len() - overlap;
+                let jaccard = if union_len > 0 {
+                    overlap as f32 / union_len as f32
+                } else {
+                    0.0
+                };
+                let has_distinctive_shared =
+                    shared.iter().any(|k| k.chars().count() >= 6) && elapsed_ms <= 180_000;
                 let compatible_owner = prev.assignee.is_empty()
                     || assignee.is_empty()
                     || prev.assignee.eq_ignore_ascii_case(&assignee);
-                close_in_time && different_segment && overlap >= 2 && compatible_owner
+                let same_turn_same_topic = prev.source_segment_id.as_deref() == Some(seg.id.as_str())
+                    && compatible_owner
+                    && overlap >= 2;
+                let cross_turn_same_topic = prev.source_segment_id.as_deref() != Some(seg.id.as_str())
+                    && ((overlap >= 2)
+                        || (compatible_owner && (jaccard >= 0.34 || has_distinctive_shared)));
+                same_turn_same_topic || cross_turn_same_topic
             });
 
             if let Some(idx) = should_merge_idx {
                 let target = &mut drafts[idx];
-                target.description.push_str(&format!("\n\n> \"{}\"", clause.trim()));
+                target.description.push_str(&format!("\n- {}", clause.trim()));
                 target.source_quote.push_str(&format!("\n{}", quote));
                 target.priority = higher_priority(target.priority, priority);
+                target.last_ms = seg.start_ms.max(target.last_ms);
                 if target.assignee.is_empty() && !assignee.is_empty() {
                     target.assignee = assignee;
                 }
@@ -367,7 +674,7 @@ pub fn extract_local_clause_aware(
                     priority,
                     source_segment_id: Some(seg.id.clone()),
                     source_quote: quote,
-                    start_ms: seg.start_ms,
+                    last_ms: seg.start_ms,
                     keywords,
                 });
             }
@@ -435,7 +742,7 @@ pub fn extract_local_clause_aware(
                     priority: infer_priority(&lower),
                     source_segment_id: None,
                     source_quote: trimmed.to_string(),
-                    start_ms: 0,
+                    last_ms: 0,
                     keywords,
                 });
             }
@@ -852,5 +1159,148 @@ mod tests {
         let items = extract_local_clause_aware(&detail, "es");
         assert_eq!(items.len(), 1, "Should group adjacent turns on same deliverable into 1 item");
         assert!(items[0].source_quote.as_deref().unwrap_or("").contains("retry exponencial"));
+    }
+
+    #[test]
+    fn defaults_action_language_to_transcript_instead_of_ui_language_and_honors_override() {
+        let mut settings = AppSettings::default();
+        settings.ui_language = "es".into();
+        settings.language = "es".into();
+
+        let en_detail = MeetingDetail {
+            meeting: sample_meeting(),
+            speakers: vec![],
+            segments: vec![TranscriptSegment {
+                id: "s1".into(),
+                meeting_id: "m1".into(),
+                speaker_id: "spk1".into(),
+                speaker_label: "Alex".into(),
+                speaker_color: "#2563EB".into(),
+                is_local_user: false,
+                source: "system".into(),
+                start_ms: 10000,
+                end_ms: 20000,
+                text: "We need to update the webhook retry queue before Thursday and I'll share the release checklist with the team.".into(),
+                confidence: 0.96,
+                created_at: "2026-12-04T12:00:00Z".into(),
+            }],
+            action_items: vec![],
+        };
+
+        // Default ("transcript" / None): resolves to English from transcript despite Spanish UI
+        let default_mode = resolve_action_language(&en_detail, &settings, None);
+        assert_eq!(
+            default_mode,
+            ActionLanguageMode::MatchTranscript {
+                detected: Some("en".to_string())
+            }
+        );
+        let default_prompt = build_extraction_system_prompt(&default_mode, None);
+        assert!(default_prompt.contains("SAME language as the transcript (English)"));
+        assert!(default_prompt.contains("CONSOLIDATE extended discussions"));
+
+        // Explicit override ("es"): translates into Spanish cleanly
+        let override_mode = resolve_action_language(&en_detail, &settings, Some("es"));
+        assert_eq!(override_mode, ActionLanguageMode::Explicit("es".to_string()));
+        let override_prompt = build_extraction_system_prompt(
+            &override_mode,
+            Some("Only backend tasks for platform team; ignore design"),
+        );
+        assert!(override_prompt.contains("strictly in Spanish"));
+        assert!(override_prompt.contains("STRICT RELEVANCE FILTER"));
+        assert!(override_prompt.contains("Only backend tasks"));
+
+        // Offline extractor respects resolved English transcript language even with Spanish UI
+        let offline = extract_local_clause_aware(&en_detail, default_mode.fallback_code(&settings.ui_language));
+        assert!(!offline.is_empty());
+        assert!(
+            offline[0]
+                .description
+                .as_deref()
+                .unwrap_or("")
+                .contains("Action item from **"),
+            "Expected English description wrapper for English transcript"
+        );
+    }
+
+    #[test]
+    fn consolidates_extended_multi_minute_discussion_and_applies_exclusion_context() {
+        let detail = MeetingDetail {
+            meeting: sample_meeting(),
+            speakers: vec![],
+            segments: vec![
+                TranscriptSegment {
+                    id: "s1".into(),
+                    meeting_id: "m1".into(),
+                    speaker_id: "spk1".into(),
+                    speaker_label: "Mateo".into(),
+                    speaker_color: "#C2410C".into(),
+                    is_local_user: false,
+                    source: "system".into(),
+                    start_ms: 15_000,
+                    end_ms: 25_000,
+                    text: "Necesitamos migrar la cola de webhooks a SQS para evitar pérdidas.".into(),
+                    confidence: 0.96,
+                    created_at: "2026-12-04T12:00:00Z".into(),
+                },
+                TranscriptSegment {
+                    id: "s2".into(),
+                    meeting_id: "m1".into(),
+                    speaker_id: "spk2".into(),
+                    speaker_label: "Sofía".into(),
+                    speaker_color: "#2563EB".into(),
+                    is_local_user: false,
+                    source: "system".into(),
+                    start_ms: 145_000, // 2+ minutes later
+                    end_ms: 158_000,
+                    text: "Hay que agregar backoff exponencial a la cola de webhooks y alertas en SQS.".into(),
+                    confidence: 0.95,
+                    created_at: "2026-12-04T12:00:00Z".into(),
+                },
+                TranscriptSegment {
+                    id: "s3".into(),
+                    meeting_id: "m1".into(),
+                    speaker_id: "spk1".into(),
+                    speaker_label: "Mateo".into(),
+                    speaker_color: "#C2410C".into(),
+                    is_local_user: false,
+                    source: "system".into(),
+                    start_ms: 310_000, // 5+ minutes later
+                    end_ms: 325_000,
+                    text: "Yo preparo pruebas de carga para la cola de webhooks antes de desplegar.".into(),
+                    confidence: 0.96,
+                    created_at: "2026-12-04T12:00:00Z".into(),
+                },
+                TranscriptSegment {
+                    id: "s4".into(),
+                    meeting_id: "m1".into(),
+                    speaker_id: "spk3".into(),
+                    speaker_label: "Ana".into(),
+                    speaker_color: "#16A34A".into(),
+                    is_local_user: false,
+                    source: "system".into(),
+                    start_ms: 360_000,
+                    end_ms: 372_000,
+                    text: "Yo preparo los banners de marketing para redes sociales la próxima semana.".into(),
+                    confidence: 0.95,
+                    created_at: "2026-12-04T12:00:00Z".into(),
+                },
+            ],
+            action_items: vec![],
+        };
+
+        let items = extract_local_clause_aware_with_context(
+            &detail,
+            "es",
+            Some("Solo tareas de backend; ignora marketing y banners"),
+        );
+        assert_eq!(
+            items.len(),
+            1,
+            "5-minute discussion about webhook queue should consolidate into 1 item and exclude marketing"
+        );
+        let desc = items[0].description.as_deref().unwrap_or("");
+        assert!(desc.contains("backoff exponencial"));
+        assert!(desc.contains("pruebas de carga"));
     }
 }

@@ -30,7 +30,7 @@ Living specification of all shipped features in **BranFlow**. Keep this document
 - **Floating bottom dock:** Quick access to **Record / Pause / Stop** (with live mic/system level meters), **Extract actions**, template selector, and **Enhance notes**.
 
 ## 4. Action Items, Bulk Triage & Ticket Creation
-- **Conversation-level intelligent extraction:** Analyzes the full transcript and notes to decide when to **split** a multi-task dialogue into multiple atomic action items and when to **group** related turns into a single deliverable, with an upgraded offline clause-splitting fallback.
+- **Conversation-level intelligent extraction & relevance filtering:** Analyzes the full transcript and notes to consolidate extended multi-minute discussions about the same feature, bug, or deliverable into **one cohesive ticket** (with sub-steps and acceptance criteria captured inside its Markdown description instead of over-fragmenting into micro-tasks), splitting only genuinely independent deliverables. Supports both a **standing default focus context** in **Settings → AI & CLIs** and an inline **per-extraction focus context** bar in the Action Items toolbar to filter out irrelevant tasks, plus defaults to the **transcript's spoken language** with an inline language override selector.
 - **Center-stage Action Items workspace:**
   - Status filters (`All`, `To review`, `Approved`, `Tickets`).
   - Inline editing of multi-line title, assignee, priority (`Urgent`, `High`, `Medium`, `Low`), Markdown description, and labels.

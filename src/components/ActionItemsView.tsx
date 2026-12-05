@@ -13,6 +13,7 @@ import {
   Plus,
   Quote,
   Scissors,
+  SlidersHorizontal,
   Sparkles,
   Tag,
   Ticket,
@@ -34,11 +35,20 @@ type ActionFilter = "all" | "pending" | "approved" | "ticket_created";
 interface ActionItemsViewProps {
   detail: MeetingDetail;
   activeEngine: string;
+  actionLanguage: string;
+  actionContext: string;
+  defaultActionContext: string;
   diagnostics: SystemDiagnostics | null;
   aiCliProviders: AiCliProviderInfo[];
   isExtracting: boolean;
   onChangeEngine: (engine: string) => void;
-  onExtractActions: (engineOverride?: string) => Promise<void>;
+  onChangeActionLanguage: (lang: string) => void;
+  onChangeActionContext: (ctx: string) => void;
+  onExtractActions: (
+    engineOverride?: string,
+    languageOverride?: string,
+    contextOverride?: string
+  ) => Promise<void>;
   onAddManualAction: () => Promise<void>;
   onUpdateActionItem: (payload: UpdateActionItemPayload) => Promise<void>;
   onBulkUpdateActionItems: (
@@ -57,10 +67,15 @@ interface ActionItemsViewProps {
 export const ActionItemsView: React.FC<ActionItemsViewProps> = ({
   detail,
   activeEngine,
+  actionLanguage,
+  actionContext,
+  defaultActionContext,
   diagnostics,
   aiCliProviders,
   isExtracting,
   onChangeEngine,
+  onChangeActionLanguage,
+  onChangeActionContext,
   onExtractActions,
   onAddManualAction,
   onUpdateActionItem,
@@ -325,89 +340,151 @@ export const ActionItemsView: React.FC<ActionItemsViewProps> = ({
 
   return (
     <div className="space-y-4">
-      {/* Triage Toolbar: Destination + Engine + Extract + Manual */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--bg-surface)] px-3 py-2.5">
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={onOpenProjectPicker}
-            className="cn-transition inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-scale-sm font-medium text-[var(--text-primary)] hover:border-[var(--accent)] cursor-pointer"
-          >
-            <FolderGit2
-              className={`h-3.5 w-3.5 shrink-0 ${
-                meeting.projectTargetId
-                  ? "text-[var(--accent)]"
-                  : "text-[var(--text-muted)]"
-              }`}
-            />
-            <span className="max-w-[155px] truncate">
-              {meeting.projectTargetId
-                ? `${providerLabel(meeting.projectProvider)} · ${
-                    meeting.projectTargetName || meeting.projectTargetId
-                  }`
-                : t.linkProjectAction}
-            </span>
-          </button>
+      {/* Triage Toolbar: Destination + Engine + Language + Extract + Focus Context */}
+      <div className="space-y-2.5 rounded-xl border border-[var(--border)] bg-[var(--bg-surface)] px-3 py-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={onOpenProjectPicker}
+              className="cn-transition inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-scale-sm font-medium text-[var(--text-primary)] hover:border-[var(--accent)] cursor-pointer"
+            >
+              <FolderGit2
+                className={`h-3.5 w-3.5 shrink-0 ${
+                  meeting.projectTargetId
+                    ? "text-[var(--accent)]"
+                    : "text-[var(--text-muted)]"
+                }`}
+              />
+              <span className="max-w-[155px] truncate">
+                {meeting.projectTargetId
+                  ? `${providerLabel(meeting.projectProvider)} · ${
+                      meeting.projectTargetName || meeting.projectTargetId
+                    }`
+                  : t.linkProjectAction}
+              </span>
+            </button>
 
-          <select
-            aria-label={t.actionEngineLabel}
-            value={activeEngine}
-            onChange={(e) => onChangeEngine(e.target.value)}
-            className="cn-select-compact max-w-[162px] rounded-lg border border-[var(--border)] bg-[var(--bg-canvas)] text-scale-sm text-[var(--text-secondary)] focus:border-[var(--accent)] focus:outline-none cursor-pointer"
-          >
-            {aiCliProviders.length > 0 ? (
-              aiCliProviders.map((cli) => (
-                <option key={cli.id} value={cli.id}>
-                  {cli.name}
-                  {cli.installed ? " ✓" : ""}
-                </option>
-              ))
-            ) : (
-              <>
-                <option value="claude_cli">
-                  {t.aiClaudeCli}
-                  {diagnostics?.claudeCliAvailable ? " ✓" : ""}
-                </option>
-                <option value="codex_cli">
-                  {t.aiCodexCli}
-                  {diagnostics?.codexCliAvailable ? " ✓" : ""}
-                </option>
-                <option value="agy_cli">{t.aiAgyCli}</option>
-                <option value="opencode_cli">{t.aiOpencodeCli}</option>
-                <option value="gemini_cli">{t.aiGeminiCli}</option>
-              </>
-            )}
-            <option value="local_builtin">{t.aiLocalBuiltin}</option>
-            <option value="ollama">{t.aiOllama}</option>
-            <option value="openai_compatible">{t.aiOpenaiCompatible}</option>
-          </select>
+            <select
+              aria-label={t.actionEngineLabel}
+              value={activeEngine}
+              onChange={(e) => onChangeEngine(e.target.value)}
+              className="cn-select-compact max-w-[162px] rounded-lg border border-[var(--border)] bg-[var(--bg-canvas)] text-scale-sm text-[var(--text-secondary)] focus:border-[var(--accent)] focus:outline-none cursor-pointer"
+            >
+              {aiCliProviders.length > 0 ? (
+                aiCliProviders.map((cli) => (
+                  <option key={cli.id} value={cli.id}>
+                    {cli.name}
+                    {cli.installed ? " ✓" : ""}
+                  </option>
+                ))
+              ) : (
+                <>
+                  <option value="claude_cli">
+                    {t.aiClaudeCli}
+                    {diagnostics?.claudeCliAvailable ? " ✓" : ""}
+                  </option>
+                  <option value="codex_cli">
+                    {t.aiCodexCli}
+                    {diagnostics?.codexCliAvailable ? " ✓" : ""}
+                  </option>
+                  <option value="agy_cli">{t.aiAgyCli}</option>
+                  <option value="opencode_cli">{t.aiOpencodeCli}</option>
+                  <option value="gemini_cli">{t.aiGeminiCli}</option>
+                </>
+              )}
+              <option value="local_builtin">{t.aiLocalBuiltin}</option>
+              <option value="ollama">{t.aiOllama}</option>
+              <option value="openai_compatible">{t.aiOpenaiCompatible}</option>
+            </select>
+
+            <select
+              aria-label={t.actionLangLabel}
+              title={t.actionLangLabel}
+              value={actionLanguage}
+              onChange={(e) => onChangeActionLanguage(e.target.value)}
+              className="cn-select-compact max-w-[172px] rounded-lg border border-[var(--border)] bg-[var(--bg-canvas)] text-scale-sm text-[var(--text-secondary)] focus:border-[var(--accent)] focus:outline-none cursor-pointer"
+            >
+              <option value="transcript">{t.actionLangTranscript}</option>
+              {t.languages
+                .filter((lang) => lang.id !== "auto")
+                .map((lang) => (
+                  <option key={lang.id} value={lang.id}>
+                    {lang.shortLabel}
+                  </option>
+                ))}
+            </select>
+          </div>
+
+          <div className="ml-auto flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => void onAddManualAction()}
+              className="cn-transition inline-flex items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--border)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-scale-sm font-medium text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] cursor-pointer"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>{t.newManualAction}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={isExtracting}
+              onClick={() =>
+                void onExtractActions(
+                  activeEngine,
+                  actionLanguage,
+                  actionContext
+                )
+              }
+              className="cn-transition inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-[var(--accent)] px-3 py-1.5 text-scale-sm font-medium text-[var(--accent-ink)] hover:bg-[var(--accent-hover)] disabled:opacity-60 cursor-pointer"
+            >
+              {isExtracting ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Sparkles className="h-3.5 w-3.5" />
+              )}
+              <span>
+                {isExtracting ? t.extractingActions : t.extractActions}
+              </span>
+            </button>
+          </div>
         </div>
 
-        <div className="ml-auto flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => void onAddManualAction()}
-            className="cn-transition inline-flex items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--border)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-scale-sm font-medium text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] cursor-pointer"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            <span>{t.newManualAction}</span>
-          </button>
-
-          <button
-            type="button"
-            disabled={isExtracting}
-            onClick={() => void onExtractActions(activeEngine)}
-            className="cn-transition inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-[var(--accent)] px-3 py-1.5 text-scale-sm font-medium text-[var(--accent-ink)] hover:bg-[var(--accent-hover)] disabled:opacity-60 cursor-pointer"
-          >
-            {isExtracting ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <Sparkles className="h-3.5 w-3.5" />
-            )}
-            <span>
-              {isExtracting ? t.extractingActions : t.extractActions}
-            </span>
-          </button>
+        {/* Inline Relevance / Focus Context Input */}
+        <div className="flex items-center gap-2 border-t border-[var(--border)] pt-2">
+          <SlidersHorizontal className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+          <input
+            type="text"
+            aria-label={t.actionContextLabel}
+            value={actionContext}
+            onChange={(e) => onChangeActionContext(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !isExtracting) {
+                e.preventDefault();
+                void onExtractActions(
+                  activeEngine,
+                  actionLanguage,
+                  actionContext
+                );
+              }
+            }}
+            placeholder={
+              defaultActionContext.trim().length > 0
+                ? t.actionContextDefaultHint
+                : t.actionContextPlaceholder
+            }
+            className="min-w-0 flex-1 bg-transparent py-0.5 text-scale-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+          />
+          {actionContext.trim().length > 0 && (
+            <button
+              type="button"
+              aria-label={t.actionContextClear}
+              onClick={() => onChangeActionContext("")}
+              className="cn-transition shrink-0 rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] cursor-pointer"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
         </div>
       </div>
 
@@ -673,7 +750,9 @@ export const ActionItemsView: React.FC<ActionItemsViewProps> = ({
           <button
             type="button"
             disabled={isExtracting}
-            onClick={() => void onExtractActions(activeEngine)}
+            onClick={() =>
+              void onExtractActions(activeEngine, actionLanguage, actionContext)
+            }
             className="cn-transition mt-5 inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-4 py-2 text-scale-sm font-medium text-[var(--accent-ink)] hover:bg-[var(--accent-hover)] disabled:opacity-60 cursor-pointer"
           >
             {isExtracting ? (

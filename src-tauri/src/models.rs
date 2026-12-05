@@ -267,6 +267,8 @@ pub struct AppSettings {
     pub llm_api_key: String,
     #[serde(default)]
     pub ai_cli_configs: HashMap<String, AiCliConfig>,
+    #[serde(default)]
+    pub action_extraction_context: String, // Optional standing user role/focus filter for action item extraction
     pub theme: String, // "light", "dark"
     pub user_display_name: String,
     #[serde(default = "default_true")]
@@ -305,6 +307,7 @@ impl Default for AppSettings {
             llm_model: "llama3.2".to_string(),
             llm_api_key: String::new(),
             ai_cli_configs: HashMap::new(),
+            action_extraction_context: String::new(),
             theme: "light".to_string(),
             user_display_name: "Tú".to_string(),
             close_to_tray: true,

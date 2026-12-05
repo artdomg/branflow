@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   Check,
   Copy,
@@ -52,6 +52,7 @@ interface NoteWorkspaceProps {
   onChangeViewMode: (mode: NoteViewMode) => void;
   templates: NoteTemplate[];
   defaultLanguage: string;
+  defaultActionContext: string;
   activeAiEngine: string;
   diagnostics: SystemDiagnostics | null;
   aiCliProviders: AiCliProviderInfo[];
@@ -87,7 +88,11 @@ interface NoteWorkspaceProps {
   onToggleMicMute: () => void;
   onStopRecording: () => void;
   onEnhanceNotes: (templateId: string) => void;
-  onExtractActions: (engineOverride?: string) => Promise<void>;
+  onExtractActions: (
+    engineOverride?: string,
+    languageOverride?: string,
+    contextOverride?: string
+  ) => Promise<void>;
   onAddManualAction: () => Promise<void>;
   onUpdateActionItem: (payload: UpdateActionItemPayload) => Promise<void>;
   onBulkUpdateActionItems: (
@@ -113,6 +118,7 @@ export const NoteWorkspace: React.FC<NoteWorkspaceProps> = ({
   onChangeViewMode,
   templates,
   defaultLanguage,
+  defaultActionContext,
   activeAiEngine,
   diagnostics,
   aiCliProviders,
@@ -157,6 +163,14 @@ export const NoteWorkspace: React.FC<NoteWorkspaceProps> = ({
   const { locale, t } = useI18n();
   const [editingEnhanced, setEditingEnhanced] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [actionLanguage, setActionLanguage] = useState<string>("transcript");
+  const [actionContext, setActionContext] = useState<string>("");
+
+  const currentMeetingId = detail?.meeting.id ?? null;
+  useEffect(() => {
+    setActionLanguage("transcript");
+    setActionContext("");
+  }, [currentMeetingId]);
 
   if (!detail) {
     return (
@@ -278,7 +292,7 @@ export const NoteWorkspace: React.FC<NoteWorkspaceProps> = ({
 
   const handleDockExtractActions = () => {
     onChangeViewMode("actions");
-    void onExtractActions(activeAiEngine);
+    void onExtractActions(activeAiEngine, actionLanguage, actionContext);
   };
 
   return (
@@ -717,10 +731,15 @@ export const NoteWorkspace: React.FC<NoteWorkspaceProps> = ({
               <ActionItemsView
                 detail={detail}
                 activeEngine={activeAiEngine}
+                actionLanguage={actionLanguage}
+                actionContext={actionContext}
+                defaultActionContext={defaultActionContext}
                 diagnostics={diagnostics}
                 aiCliProviders={aiCliProviders}
                 isExtracting={isExtractingActions}
                 onChangeEngine={onChangeAiEngine}
+                onChangeActionLanguage={setActionLanguage}
+                onChangeActionContext={setActionContext}
                 onExtractActions={onExtractActions}
                 onAddManualAction={onAddManualAction}
                 onUpdateActionItem={onUpdateActionItem}

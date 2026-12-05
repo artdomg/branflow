@@ -643,6 +643,8 @@ async fn extract_action_items(
     state: State<'_, AppState>,
     meeting_id: String,
     engine_override: Option<String>,
+    language_override: Option<String>,
+    context_override: Option<String>,
 ) -> Result<ExtractActionsResponse, String> {
     let detail = state
         .db
@@ -653,9 +655,14 @@ async fn extract_action_items(
         settings.llm_provider = eng;
     }
 
-    let outcome = actions::extract_action_items(&detail, &settings)
-        .await
-        .map_err(|e| e.to_string())?;
+    let outcome = actions::extract_action_items(
+        &detail,
+        &settings,
+        language_override.as_deref(),
+        context_override.as_deref(),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
 
     let mut added_count = 0usize;
     for payload in outcome.candidates {

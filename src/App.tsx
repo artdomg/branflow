@@ -66,6 +66,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   llmModel: "llama3.2",
   llmApiKey: "",
   aiCliConfigs: {},
+  actionExtractionContext: "",
   theme: "light",
   userDisplayName: "Tú",
   closeToTray: true,
@@ -943,13 +944,19 @@ export function App() {
   // Action Items & Ticket Creation Handlers
   // =========================================================================
 
-  const handleExtractActions = async (engineOverride?: string) => {
+  const handleExtractActions = async (
+    engineOverride?: string,
+    languageOverride?: string,
+    contextOverride?: string
+  ) => {
     if (!detail) return;
     setIsExtractingActions(true);
     try {
       const resp = await api.extractActionItems(
         detail.meeting.id,
-        engineOverride
+        engineOverride,
+        languageOverride,
+        contextOverride
       );
       setDetail((prev) =>
         prev ? { ...prev, actionItems: resp.actionItems } : prev
@@ -1403,6 +1410,7 @@ export function App() {
           onChangeViewMode={setViewMode}
           templates={templates}
           defaultLanguage={settings.language}
+          defaultActionContext={settings.actionExtractionContext}
           activeAiEngine={activeAiEngine}
           diagnostics={diagnostics}
           aiCliProviders={aiCliProviders}

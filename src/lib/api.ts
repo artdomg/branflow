@@ -138,6 +138,7 @@ let mockSettings: AppSettings = {
   llmModel: "llama3.2",
   llmApiKey: "",
   aiCliConfigs: {},
+  actionExtractionContext: "",
   theme: "light",
   userDisplayName: "Tú",
   closeToTray: true,
@@ -1181,10 +1182,17 @@ export const api = {
   // Action Items & Extensible Ticket Providers
   async extractActionItems(
     meetingId: string,
-    engineOverride?: string
+    engineOverride?: string,
+    languageOverride?: string,
+    contextOverride?: string
   ): Promise<ExtractActionsResponse> {
     if (isTauriRuntime()) {
-      return invoke("extract_action_items", { meetingId, engineOverride });
+      return invoke("extract_action_items", {
+        meetingId,
+        engineOverride,
+        languageOverride,
+        contextOverride,
+      });
     }
     const detail = mockStore.find((d) => d.meeting.id === meetingId);
     if (!detail) {

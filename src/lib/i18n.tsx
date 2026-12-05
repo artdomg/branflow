@@ -67,6 +67,18 @@ export const MESSAGES = {
     actionMergeTitle: "Combinar los action items seleccionados en un solo ticket",
     actionJumpToQuote: "Ver en transcripción",
     actionEngineLabel: "Motor de análisis",
+    actionLangLabel: "Idioma de los action items",
+    actionLangTranscript: "Idioma: Transcripción",
+    actionContextLabel: "Contexto para filtrar action items",
+    actionContextPlaceholder:
+      "Enfoque opcional: ej. Solo tareas técnicas o asignadas a mí; ignora diseño o logística…",
+    actionContextDefaultHint: "Usando contexto predeterminado de Ajustes (puedes afinarlo aquí)",
+    actionContextClear: "Limpiar contexto",
+    settingsActionContextTitle: "Contexto predeterminado para extraer action items",
+    settingsActionContextHelp:
+      "Indica tu rol, equipo o qué tipo de tareas son relevantes para ti. Se aplicará automáticamente al extraer action items para evitar tareas irrelevantes o fuera de tu alcance.",
+    settingsActionContextPlaceholder:
+      "Ej.: Soy Lead Backend del equipo de plataforma. Extrae solo tareas técnicas, bugs o compromisos asignados a mí o a backend; ignora temas de diseño, marketing o comentarios informativos.",
     aiClaudeCli: "Claude Code",
     aiCodexCli: "Codex CLI",
     aiAgyCli: "Antigravity (agy)",
@@ -613,6 +625,18 @@ export const MESSAGES = {
     actionMergeTitle: "Merge selected action items into a single ticket",
     actionJumpToQuote: "Jump to transcript",
     actionEngineLabel: "Analysis engine",
+    actionLangLabel: "Action items language",
+    actionLangTranscript: "Language: Transcript",
+    actionContextLabel: "Focus context for action items",
+    actionContextPlaceholder:
+      "Optional focus: e.g. Only technical tasks or items assigned to me; ignore design or logistics…",
+    actionContextDefaultHint: "Using default context from Settings (refine it here if needed)",
+    actionContextClear: "Clear context",
+    settingsActionContextTitle: "Default context for action item extraction",
+    settingsActionContextHelp:
+      "Describe your role, team, or what commitments matter to you. BranFlow automatically applies this relevance filter when extracting action items so irrelevant tasks are excluded.",
+    settingsActionContextPlaceholder:
+      "e.g. I'm Backend Tech Lead on the platform team. Only extract technical tasks, bugs, or commitments for me or backend; ignore marketing, design, or status updates.",
     aiClaudeCli: "Claude Code",
     aiCodexCli: "Codex CLI",
     aiAgyCli: "Antigravity (agy)",
