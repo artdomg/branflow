@@ -1,0 +1,150 @@
+name: Release macOS
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      draft:
+        description: "Create GitHub Release as draft"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  publish-macos:
+    name: Build & Release macOS (Apple Silicon)
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify tag matches tauri.conf.json version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          CONF_VERSION="$(node -p "require('./src-tauri/tauri.conf.json').version")"
+          if [ "$TAG_VERSION" != "$CONF_VERSION" ]; then
+            echo "::error::Tag version ($TAG_VERSION) does not match src-tauri/tauri.conf.json ($CONF_VERSION). Bump version in package.json, src-tauri/Cargo.toml, and src-tauri/tauri.conf.json before tagging."
+            exit 1
+          fi
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+
+      - name: Install Rust stable (Apple Silicon)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Ensure cmake is installed
+        run: |
+          if ! command -v cmake >/dev/null 2>&1; then
+            brew install cmake
+          fi
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run Rust tests before packaging
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Configure macOS signing mode
+        id: signing
+        env:
+          SECRET_APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          SECRET_APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          SECRET_APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          SECRET_APPLE_ID: ${{ secrets.APPLE_ID }}
+          SECRET_APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          SECRET_APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          SECRET_APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          SECRET_APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          SECRET_APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: |
+          if [ -n "$SECRET_APPLE_CERTIFICATE" ] && [ -n "$SECRET_APPLE_SIGNING_IDENTITY" ]; then
+            echo "Detected Apple Developer certificate secrets — enabling signed & notarized build."
+            {
+              echo "APPLE_CERTIFICATE<<EOF_CERT"
+              echo "$SECRET_APPLE_CERTIFICATE"
+              echo "EOF_CERT"
+              echo "APPLE_CERTIFICATE_PASSWORD=$SECRET_APPLE_CERTIFICATE_PASSWORD"
+              echo "APPLE_SIGNING_IDENTITY=$SECRET_APPLE_SIGNING_IDENTITY"
+            } >> "$GITHUB_ENV"
+
+            if [ -n "$SECRET_APPLE_API_KEY" ] && [ -n "$SECRET_APPLE_API_ISSUER" ] && [ -n "$SECRET_APPLE_API_KEY_P8" ]; then
+              KEY_PATH="$RUNNER_TEMP/AuthKey_${SECRET_APPLE_API_KEY}.p8"
+              printf '%s' "$SECRET_APPLE_API_KEY_P8" | base64 --decode > "$KEY_PATH"
+              {
+                echo "APPLE_API_KEY=$SECRET_APPLE_API_KEY"
+                echo "APPLE_API_ISSUER=$SECRET_APPLE_API_ISSUER"
+                echo "APPLE_API_KEY_PATH=$KEY_PATH"
+              } >> "$GITHUB_ENV"
+            elif [ -n "$SECRET_APPLE_ID" ] && [ -n "$SECRET_APPLE_PASSWORD" ] && [ -n "$SECRET_APPLE_TEAM_ID" ]; then
+              {
+                echo "APPLE_ID=$SECRET_APPLE_ID"
+                echo "APPLE_PASSWORD=$SECRET_APPLE_PASSWORD"
+                echo "APPLE_TEAM_ID=$SECRET_APPLE_TEAM_ID"
+              } >> "$GITHUB_ENV"
+            fi
+
+            cat << 'EOF_BODY' >> "$GITHUB_OUTPUT"
+          release_body<<EOF_NOTES
+          ## BranFlow for macOS (Apple Silicon)
+
+          Download the `.dmg` asset below, drag **BranFlow** into **Applications**, and launch it.
+
+          ### Requirements
+          - macOS 14.2 or later (Apple Silicon)
+          EOF_NOTES
+          EOF_BODY
+          else
+            echo "No Apple Developer certificate secrets found — building ad-hoc signed macOS DMG."
+            echo "APPLE_SIGNING_IDENTITY=-" >> "$GITHUB_ENV"
+
+            cat << 'EOF_BODY' >> "$GITHUB_OUTPUT"
+          release_body<<EOF_NOTES
+          ## BranFlow for macOS (Apple Silicon)
+
+          Download the `.dmg` asset below and drag **BranFlow** into **Applications**.
+
+          > **First launch (unsigned open-source build):** If macOS Gatekeeper warns that the developer cannot be verified, run this once after copying to `/Applications`:
+          > ```bash
+          > xattr -cr /Applications/BranFlow.app
+          > ```
+
+          ### Requirements
+          - macOS 14.2 or later (Apple Silicon)
+          EOF_NOTES
+          EOF_BODY
+          fi
+
+      - name: Build and publish GitHub Release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: v__VERSION__
+          releaseName: "BranFlow v__VERSION__"
+          releaseBody: ${{ steps.signing.outputs.release_body }}
+          releaseDraft: ${{ github.event_name != 'workflow_dispatch' || inputs.draft }}
+          prerelease: false
+          args: --target aarch64-apple-darwin
