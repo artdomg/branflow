@@ -1,6 +1,6 @@
 [package]
 name = "branflow"
-version = "0.1.1"
+version = "0.1.2"
 description = "Notas locales para llamadas con transcripcion, diferenciacion de hablantes y tickets"
 authors = ["BranFlow"]
 edition = "2021"

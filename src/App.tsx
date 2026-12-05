@@ -1199,10 +1199,25 @@ export function App() {
   };
 
   const handleRequestCalendarPermission = async () => {
-    const status = await api.requestCalendarPermission();
-    setCalendarStatus(status);
-    const evs = await api.listUpcomingCalendarEvents(true);
-    setUpcomingEvents(evs);
+    try {
+      const status = await api.requestCalendarPermission();
+      setCalendarStatus(status);
+      const evs = await api.listUpcomingCalendarEvents(true);
+      setUpcomingEvents(evs);
+      if (status.permission === "authorized") {
+        showToast(MESSAGES[localeRef.current].toastCalendarConnected);
+      } else if (
+        status.permission === "denied" ||
+        status.permission === "restricted"
+      ) {
+        showToast(MESSAGES[localeRef.current].toastCalendarDenied);
+        void api.openCalendarPrivacySettings();
+      } else {
+        openSettings("calendar");
+      }
+    } catch (err) {
+      showToast(String(err));
+    }
   };
 
   const handleSyncCalendarNow = async () => {

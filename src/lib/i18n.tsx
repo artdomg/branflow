@@ -500,6 +500,9 @@ export const MESSAGES = {
     updatesInstallError: (e: string) =>
       `No se pudo instalar la actualización: ${e}`,
     updatesDismiss: "Más tarde",
+    toastCalendarConnected: "Calendario de macOS conectado.",
+    toastCalendarDenied:
+      "Permiso de calendario bloqueado. Habilita BranFlow en Ajustes del Sistema → Privacidad → Calendarios.",
 
     // Localized built-in catalog items
     templates: {
@@ -1032,6 +1035,9 @@ export const MESSAGES = {
     updatesCheckError: (e: string) => `Could not check for updates: ${e}`,
     updatesInstallError: (e: string) => `Update installation failed: ${e}`,
     updatesDismiss: "Later",
+    toastCalendarConnected: "macOS Calendar connected.",
+    toastCalendarDenied:
+      "Calendar access is blocked. Enable BranFlow in System Settings → Privacy → Calendars.",
 
     // Localized built-in catalog items
     templates: {

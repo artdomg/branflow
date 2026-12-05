@@ -61,26 +61,32 @@ int32_t bf_calendar_request_access(void) {
             return mapped;
         }
 
-        EKEventStore *store = [[EKEventStore alloc] init];
-        dispatch_semaphore_t sem = dispatch_semaphore_create(0);
         __block BOOL grantedResult = NO;
+        dispatch_semaphore_t sem = dispatch_semaphore_create(0);
 
-        if (@available(macOS 14.0, *)) {
-            [store requestFullAccessToEventsWithCompletion:^(BOOL granted, NSError * _Nullable error) {
-                (void)error;
-                grantedResult = granted;
-                dispatch_semaphore_signal(sem);
-            }];
-        } else {
-            #pragma clang diagnostic push
-            #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-            [store requestAccessToEntityType:EKEntityTypeEvent completion:^(BOOL granted, NSError * _Nullable error) {
-                (void)error;
-                grantedResult = granted;
-                dispatch_semaphore_signal(sem);
-            }];
-            #pragma clang diagnostic pop
-        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            EKEventStore *store = [[EKEventStore alloc] init];
+            if (@available(macOS 14.0, *)) {
+                [store requestFullAccessToEventsWithCompletion:^(BOOL granted, NSError * _Nullable error) {
+                    if (error) {
+                        NSLog(@"[BranFlow][Calendar] requestFullAccessToEvents error: %@", error.localizedDescription);
+                    }
+                    grantedResult = granted;
+                    dispatch_semaphore_signal(sem);
+                }];
+            } else {
+                #pragma clang diagnostic push
+                #pragma clang diagnostic ignored "-Wdeprecated-declarations"
+                [store requestAccessToEntityType:EKEntityTypeEvent completion:^(BOOL granted, NSError * _Nullable error) {
+                    if (error) {
+                        NSLog(@"[BranFlow][Calendar] requestAccessToEntityType error: %@", error.localizedDescription);
+                    }
+                    grantedResult = granted;
+                    dispatch_semaphore_signal(sem);
+                }];
+                #pragma clang diagnostic pop
+            }
+        });
 
         dispatch_time_t timeout = dispatch_time(DISPATCH_TIME_NOW, (int64_t)(30 * NSEC_PER_SEC));
         dispatch_semaphore_wait(sem, timeout);

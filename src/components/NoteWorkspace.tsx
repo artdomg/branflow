@@ -160,7 +160,11 @@ export const NoteWorkspace: React.FC<NoteWorkspaceProps> = ({
 
   if (!detail) {
     return (
-      <main className="flex flex-1 flex-col items-center justify-center bg-[var(--bg-canvas)] px-6 text-center">
+      <main className="relative flex flex-1 flex-col items-center justify-center bg-[var(--bg-canvas)] px-6 text-center">
+        <div
+          data-tauri-drag-region
+          className="absolute inset-x-0 top-0 h-12"
+        />
         <h1 className="font-editorial text-[2rem] font-medium tracking-[-0.02em] text-[var(--text-primary)]">
           {t.emptyHeadline}
         </h1>

@@ -275,7 +275,10 @@ export const TranscriptDrawer: React.FC<TranscriptDrawerProps> = ({
   return (
     <aside className="flex h-full w-full flex-col border-l border-[var(--border)] bg-[var(--bg-surface)]">
       {/* Drawer Header + Spacious 3-Tab Switch */}
-      <div className="flex items-center justify-between gap-2 border-b border-[var(--border)] px-3.5 py-2.5">
+      <div
+        data-tauri-drag-region
+        className="flex items-center justify-between gap-2 border-b border-[var(--border)] px-3.5 py-2.5"
+      >
         <div
           role="tablist"
           aria-label={t.drawerAria}

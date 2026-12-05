@@ -126,8 +126,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
         }`}
       >
         <div className="flex items-center gap-2.5" data-tauri-drag-region>
-          <BrandMark className="h-6 w-6" />
-          <span className="font-editorial text-[1.25rem] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
+          <BrandMark className="pointer-events-none h-6 w-6" />
+          <span className="pointer-events-none font-editorial text-[1.25rem] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
             BranFlow
           </span>
         </div>
