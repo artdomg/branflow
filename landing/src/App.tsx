@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { Download } from "lucide-react";
 import { AcousticCanvas } from "./components/AcousticCanvas";
 import { HeroWorkbench } from "./components/HeroWorkbench";
 import {
@@ -9,6 +10,7 @@ import {
 } from "./components/InteractiveStages";
 
 const REPO_URL = "https://github.com/artdomg/branflow";
+const DOWNLOAD_URL = "https://github.com/artdomg/branflow/releases/latest";
 
 const GitHubIcon: React.FC<{ className?: string }> = ({ className = "h-4 w-4" }) => (
   <svg
@@ -142,12 +144,21 @@ export function App() {
                 Linear issues.
               </p>
 
-              <div className="bf-enter-delay-2 mt-8 flex justify-center">
+              <div className="bf-enter-delay-2 mt-8 flex flex-wrap items-center justify-center gap-3">
+                <a
+                  href={DOWNLOAD_URL}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="bf-transition inline-flex items-center gap-2.5 rounded-xl bg-[var(--accent)] px-6 py-3 type-body font-medium text-white hover:bg-[var(--accent-hover)] no-underline"
+                >
+                  <Download className="h-[18px] w-[18px]" />
+                  <span>Download for macOS</span>
+                </a>
                 <a
                   href={REPO_URL}
                   target="_blank"
                   rel="noreferrer"
-                  className="bf-transition inline-flex items-center gap-2.5 rounded-xl bg-[var(--accent)] px-6 py-3 type-body font-medium text-white hover:bg-[var(--accent-hover)] no-underline"
+                  className="bf-transition inline-flex items-center gap-2.5 rounded-xl border border-[var(--border-dark-strong)] bg-[var(--bg-dark-surface)]/80 px-5 py-3 type-body font-medium text-[var(--dark-primary)] hover:border-[var(--accent-bright)] hover:bg-[var(--bg-dark-elevated)] no-underline"
                 >
                   <GitHubIcon className="h-[18px] w-[18px]" />
                   <span>GitHub</span>
@@ -293,12 +304,21 @@ export function App() {
               your Mac with instant search, light and dark themes, and full
               English and Spanish localization.
             </p>
-            <div className="mt-8 flex justify-center">
+            <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
+              <a
+                href={DOWNLOAD_URL}
+                target="_blank"
+                rel="noreferrer"
+                className="bf-transition inline-flex items-center gap-2.5 rounded-xl bg-[var(--ink-primary)] px-6 py-3 type-body font-medium text-white hover:bg-[var(--accent)] no-underline"
+              >
+                <Download className="h-[18px] w-[18px]" />
+                <span>Download for macOS</span>
+              </a>
               <a
                 href={REPO_URL}
                 target="_blank"
                 rel="noreferrer"
-                className="bf-transition inline-flex items-center gap-2.5 rounded-xl bg-[var(--ink-primary)] px-6 py-3 type-body font-medium text-white hover:bg-[var(--accent)] no-underline"
+                className="bf-transition inline-flex items-center gap-2.5 rounded-xl border border-[var(--border-light-strong)] bg-[var(--bg-light)] px-5 py-3 type-body font-medium text-[var(--ink-primary)] hover:border-[var(--ink-primary)] no-underline"
               >
                 <GitHubIcon className="h-[18px] w-[18px]" />
                 <span>GitHub</span>

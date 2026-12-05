@@ -1,5 +1,7 @@
 # BranFlow
 
+**Website:** [www.branflow.com](https://www.branflow.com) · **Downloads:** [GitHub Releases](https://github.com/artdomg/branflow/releases)
+
 A local-first desktop app built with **Tauri v2**, **React**, **TypeScript**, and **SQLite (FTS5)** to capture, transcribe, and turn calls from **Google Meet, Zoom, Microsoft Teams, Slack**, and other apps into structured notes and trackable tickets — directly on your Mac.
 
 ## Key Features
