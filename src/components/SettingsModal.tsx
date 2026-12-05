@@ -18,6 +18,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../lib/api";
+import type { AppUpdateInfo } from "../lib/updater";
 import type {
   AiCliConfig,
   AiCliProviderInfo,
@@ -58,6 +59,20 @@ interface SettingsModalProps {
   voiceprintProgress: VoiceprintEnrollProgress | null;
   providers: ProviderMetadata[];
   providerConfigs: ProviderConfig[];
+  appVersion: string;
+  updateState:
+    | "idle"
+    | "checking"
+    | "up-to-date"
+    | "available"
+    | "downloading"
+    | "installing"
+    | "error";
+  updateInfo: AppUpdateInfo | null;
+  updateProgressPct: number | null;
+  updateError: string | null;
+  onCheckForUpdates: () => Promise<void>;
+  onInstallUpdate: () => Promise<void>;
   onClose: () => void;
   onSaveSettings: (next: AppSettings) => Promise<void>;
   onSaveProviderConfigs: (configs: ProviderConfig[]) => Promise<void>;
@@ -86,6 +101,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   voiceprintProgress,
   providers,
   providerConfigs,
+  appVersion,
+  updateState,
+  updateInfo,
+  updateProgressPct,
+  updateError,
+  onCheckForUpdates,
+  onInstallUpdate,
   onClose,
   onSaveSettings,
   onSaveProviderConfigs,
@@ -404,6 +426,104 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   className="mt-1 h-4 w-4 accent-[var(--accent)] cursor-pointer"
                 />
               </label>
+
+              {/* App Updates Card */}
+              <div className="border-t border-[var(--border)] pt-4">
+                <div className="rounded-xl border border-[var(--border)] bg-[var(--bg-canvas)] p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-scale-body font-medium text-[var(--text-primary)]">
+                        {t.updatesSectionTitle}
+                      </div>
+                      <p className="text-scale-sm text-[var(--text-secondary)]">
+                        {t.updatesCurrentVersion(appVersion)}
+                      </p>
+                    </div>
+
+                    {updateState === "available" && updateInfo ? (
+                      <button
+                        type="button"
+                        onClick={() => void onInstallUpdate()}
+                        className="cn-transition inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 py-1.5 text-scale-sm font-medium text-[var(--accent-ink)] hover:opacity-90 cursor-pointer"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        <span>{t.updatesInstallBtn}</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={
+                          updateState === "checking" ||
+                          updateState === "downloading" ||
+                          updateState === "installing"
+                        }
+                        onClick={() => void onCheckForUpdates()}
+                        className="cn-transition inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg-surface)] px-3 py-1.5 text-scale-sm font-medium text-[var(--text-primary)] hover:border-[var(--accent)] cursor-pointer disabled:opacity-60"
+                      >
+                        {updateState === "checking" ||
+                        updateState === "downloading" ||
+                        updateState === "installing" ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <RefreshCw className="h-3.5 w-3.5" />
+                        )}
+                        <span>
+                          {updateState === "checking"
+                            ? t.updatesChecking
+                            : updateState === "downloading"
+                            ? t.updatesDownloading(updateProgressPct)
+                            : updateState === "installing"
+                            ? t.updatesInstalling
+                            : t.updatesCheckBtn}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+
+                  {updateState === "up-to-date" && (
+                    <p className="mt-2.5 inline-flex items-center gap-1.5 text-scale-sm text-[var(--accent)]">
+                      <Check className="h-3.5 w-3.5" />
+                      <span>{t.updatesUpToDate}</span>
+                    </p>
+                  )}
+
+                  {updateState === "available" && updateInfo && (
+                    <p className="mt-2.5 text-scale-sm font-medium text-[var(--accent)]">
+                      {t.updatesAvailable(updateInfo.version)}
+                    </p>
+                  )}
+
+                  {(updateState === "downloading" ||
+                    updateState === "installing") && (
+                    <div className="mt-3 space-y-1.5">
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-subtle)]">
+                        <div
+                          className="h-full bg-[var(--accent)] transition-[width] duration-200"
+                          style={{
+                            width: `${
+                              updateState === "installing"
+                                ? 100
+                                : updateProgressPct ?? 35
+                            }%`,
+                          }}
+                        />
+                      </div>
+                      <p className="text-scale-sm text-[var(--text-secondary)]">
+                        {updateState === "installing"
+                          ? t.updatesInstalling
+                          : t.updatesDownloading(updateProgressPct)}
+                      </p>
+                    </div>
+                  )}
+
+                  {updateState === "error" && updateError && (
+                    <p className="mt-2.5 inline-flex items-center gap-1.5 text-scale-sm text-[var(--recording)]">
+                      <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                      <span>{updateError}</span>
+                    </p>
+                  )}
+                </div>
+              </div>
             </>
           )}
 

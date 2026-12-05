@@ -1730,6 +1730,11 @@ export const api = {
     return listen("tray:toggle-record", () => cb());
   },
 
+  async onTrayCheckUpdates(cb: () => void): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) return () => {};
+    return listen("tray:check-updates", () => cb());
+  },
+
   async onRecordingStatusChanged(
     cb: (status: RecordingStatus) => void
   ): Promise<UnlistenFn> {

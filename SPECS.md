@@ -58,7 +58,7 @@ Living specification of all shipped features in **BranFlow**. Keep this document
 
 ## 6. Menu Bar Tray & Calendar Meeting Detection
 - **Close-to-tray:** Closing the main window hides BranFlow to the macOS menu bar tray (adaptive monochrome template icon) while keeping background monitoring active. Clicking the Dock icon or tray menu restores the window. Configurable in **Settings → General**.
-- **Menu bar actions:** Open BranFlow, New Note, Start/Stop Recording, one-click recording for the next upcoming calendar meeting, and Quit.
+- **Menu bar actions:** Open BranFlow, New Note, Start/Stop Recording, one-click recording for the next upcoming calendar meeting, Check for Updates, and Quit.
 - **Calendar integration:**
   - Native **macOS Calendar (EventKit)** support (automatically reads synced iCloud, Google Calendar, and Exchange calendars, skipping canceled/declined events).
   - Optional `.ics` calendar feed URLs (including recurring `DAILY`/`WEEKLY` rules).
@@ -74,3 +74,4 @@ Living specification of all shipped features in **BranFlow**. Keep this document
 - **Local storage & search:** All data stored locally in SQLite with full-text search across notes and transcripts, plus folder organization.
 - **Appearance:** Light and dark themes with instant toggle.
 - **Localization:** Full Spanish (`es`) and English (`en`) UI localization with live switching.
+- **Native auto-updates & macOS releases:** Signed in-app updates via `tauri-plugin-updater` + `tauri-plugin-process` reading `latest.json` from GitHub Releases, with silent startup checks, a non-intrusive update notification with progress bar, manual **Check for updates** in **Settings → General** and the menu bar tray, and recording-safe install protection. Automated Apple Silicon `.dmg` and updater artifact publishing via GitHub Actions.

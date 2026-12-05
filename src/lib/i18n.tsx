@@ -480,6 +480,27 @@ export const MESSAGES = {
     callFallback: "Llamada",
     exportFallbackName: "llamada",
 
+    // App Updates
+    updatesSectionTitle: "Actualizaciones",
+    updatesCurrentVersion: (v: string) => `Versión instalada: v${v}`,
+    updatesCheckBtn: "Buscar actualizaciones",
+    updatesChecking: "Buscando actualizaciones…",
+    updatesUpToDate: "Ya tienes la versión más reciente.",
+    updatesAvailable: (v: string) => `BranFlow v${v} disponible`,
+    updatesInstallBtn: "Actualizar y reiniciar",
+    updatesDownloading: (pct: number | null) =>
+      pct !== null
+        ? `Descargando actualización (${pct}%)…`
+        : "Descargando actualización…",
+    updatesInstalling: "Instalando y reiniciando…",
+    updatesRecordingBlocked:
+      "Detén la grabación actual antes de instalar la actualización.",
+    updatesCheckError: (e: string) =>
+      `No se pudieron comprobar actualizaciones: ${e}`,
+    updatesInstallError: (e: string) =>
+      `No se pudo instalar la actualización: ${e}`,
+    updatesDismiss: "Más tarde",
+
     // Localized built-in catalog items
     templates: {
       executive_summary: "Resumen ejecutivo",
@@ -994,6 +1015,23 @@ export const MESSAGES = {
     otherCall: "Other call",
     callFallback: "Call",
     exportFallbackName: "call",
+
+    // App Updates
+    updatesSectionTitle: "Updates",
+    updatesCurrentVersion: (v: string) => `Installed version: v${v}`,
+    updatesCheckBtn: "Check for updates",
+    updatesChecking: "Checking for updates…",
+    updatesUpToDate: "You're on the latest version.",
+    updatesAvailable: (v: string) => `BranFlow v${v} available`,
+    updatesInstallBtn: "Update & restart",
+    updatesDownloading: (pct: number | null) =>
+      pct !== null ? `Downloading update (${pct}%)…` : "Downloading update…",
+    updatesInstalling: "Installing & restarting…",
+    updatesRecordingBlocked:
+      "Stop the active recording before installing the update.",
+    updatesCheckError: (e: string) => `Could not check for updates: ${e}`,
+    updatesInstallError: (e: string) => `Update installation failed: ${e}`,
+    updatesDismiss: "Later",
 
     // Localized built-in catalog items
     templates: {

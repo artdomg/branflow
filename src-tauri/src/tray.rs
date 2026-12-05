@@ -15,6 +15,7 @@ const ITEM_NEW_NOTE: &str = "tray_new_note";
 const ITEM_TOGGLE_RECORD: &str = "tray_toggle_record";
 const ITEM_TOGGLE_MIC_MUTE: &str = "tray_toggle_mic_mute";
 const ITEM_NEXT_MEETING: &str = "tray_next_meeting";
+const ITEM_CHECK_UPDATES: &str = "tray_check_updates";
 const ITEM_QUIT: &str = "tray_quit";
 
 pub fn show_main_window(app: &AppHandle) {
@@ -49,6 +50,11 @@ pub fn build_tray_menu(
     } else {
         "Iniciar grabación rápida"
     };
+    let check_updates_label = if is_en {
+        "Check for Updates…"
+    } else {
+        "Buscar actualizaciones…"
+    };
     let quit_label = if is_en {
         "Quit BranFlow"
     } else {
@@ -58,6 +64,8 @@ pub fn build_tray_menu(
     let open_item = MenuItemBuilder::with_id(ITEM_OPEN, open_label).build(app)?;
     let new_note_item = MenuItemBuilder::with_id(ITEM_NEW_NOTE, new_note_label).build(app)?;
     let record_item = MenuItemBuilder::with_id(ITEM_TOGGLE_RECORD, record_label).build(app)?;
+    let check_updates_item =
+        MenuItemBuilder::with_id(ITEM_CHECK_UPDATES, check_updates_label).build(app)?;
     let quit_item = MenuItemBuilder::with_id(ITEM_QUIT, quit_label).build(app)?;
 
     let mut builder = MenuBuilder::new(app)
@@ -97,7 +105,11 @@ pub fn build_tray_menu(
         builder = builder.separator().item(&next_item);
     }
 
-    builder.separator().item(&quit_item).build()
+    builder
+        .separator()
+        .item(&check_updates_item)
+        .item(&quit_item)
+        .build()
 }
 
 pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
@@ -150,6 +162,10 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                     } else {
                         show_main_window(app);
                     }
+                }
+                ITEM_CHECK_UPDATES => {
+                    show_main_window(app);
+                    let _ = app.emit("tray:check-updates", ());
                 }
                 ITEM_QUIT => {
                     let state = app.state::<AppState>();

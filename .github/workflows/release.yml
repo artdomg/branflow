@@ -67,9 +67,11 @@ jobs:
       - name: Run Rust tests before packaging
         run: cargo test --manifest-path src-tauri/Cargo.toml
 
-      - name: Configure macOS signing mode
+      - name: Configure macOS & updater signing
         id: signing
         env:
+          SECRET_TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          SECRET_TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           SECRET_APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           SECRET_APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           SECRET_APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
@@ -80,6 +82,16 @@ jobs:
           SECRET_APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
           SECRET_APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
         run: |
+          if [ -n "$SECRET_TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "Detected TAURI_SIGNING_PRIVATE_KEY — enabling signed updater artifacts & latest.json."
+            {
+              echo "TAURI_SIGNING_PRIVATE_KEY<<EOF_TAURI_KEY"
+              echo "$SECRET_TAURI_SIGNING_PRIVATE_KEY"
+              echo "EOF_TAURI_KEY"
+              echo "TAURI_SIGNING_PRIVATE_KEY_PASSWORD=$SECRET_TAURI_SIGNING_PRIVATE_KEY_PASSWORD"
+            } >> "$GITHUB_ENV"
+          fi
+
           if [ -n "$SECRET_APPLE_CERTIFICATE" ] && [ -n "$SECRET_APPLE_SIGNING_IDENTITY" ]; then
             echo "Detected Apple Developer certificate secrets — enabling signed & notarized build."
             {

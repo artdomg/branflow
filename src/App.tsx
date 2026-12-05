@@ -1,5 +1,12 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { Download, Loader2, X } from "lucide-react";
 import { api } from "./lib/api";
+import {
+  checkForAppUpdate,
+  getAppVersion,
+  installAppUpdate,
+  type AppUpdateInfo,
+} from "./lib/updater";
 import { formatTimestampMs } from "./lib/format";
 import {
   I18nProvider,
@@ -137,6 +144,22 @@ export function App() {
   const [saveState, setSaveState] = useState<"saved" | "saving">("saved");
   const [toast, setToast] = useState<string | null>(null);
 
+  // Native auto-update state (tauri-plugin-updater)
+  const [appVersion, setAppVersion] = useState("0.1.0");
+  const [updateState, setUpdateState] = useState<
+    | "idle"
+    | "checking"
+    | "up-to-date"
+    | "available"
+    | "downloading"
+    | "installing"
+    | "error"
+  >("idle");
+  const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
+  const [updateProgressPct, setUpdateProgressPct] = useState<number | null>(null);
+  const [updateError, setUpdateError] = useState<string | null>(null);
+  const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
+
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const saveTimerRef = useRef<number | null>(null);
   const pendingPatchRef = useRef<Record<string, string>>({});
@@ -162,6 +185,61 @@ export function App() {
     setSettingsInitialTab(tab);
     setSettingsOpen(true);
   };
+
+  const handleCheckForUpdates = useCallback(async (silent = false) => {
+    setUpdateState("checking");
+    setUpdateError(null);
+    try {
+      const found = await checkForAppUpdate();
+      if (found) {
+        setUpdateInfo(found);
+        setUpdateState("available");
+        setUpdateBannerDismissed(false);
+      } else {
+        setUpdateInfo(null);
+        setUpdateState(silent ? "idle" : "up-to-date");
+      }
+    } catch (e) {
+      if (silent) {
+        setUpdateState("idle");
+      } else {
+        setUpdateState("error");
+        setUpdateError(
+          MESSAGES[localeRef.current].updatesCheckError(String(e))
+        );
+      }
+    }
+  }, []);
+
+  const handleInstallUpdate = useCallback(async () => {
+    if (!updateInfo) return;
+    if (recordingStatus.isRecording) {
+      showToast(MESSAGES[localeRef.current].updatesRecordingBlocked);
+      return;
+    }
+    setUpdateError(null);
+    setUpdateState("downloading");
+    setUpdateProgressPct(null);
+    try {
+      await installAppUpdate(updateInfo, (pct, phase) => {
+        setUpdateProgressPct(pct);
+        setUpdateState(phase);
+      });
+    } catch (e) {
+      setUpdateState("error");
+      const msg = MESSAGES[localeRef.current].updatesInstallError(String(e));
+      setUpdateError(msg);
+      showToast(msg);
+    }
+  }, [updateInfo, recordingStatus.isRecording, showToast]);
+
+  useEffect(() => {
+    void getAppVersion().then(setAppVersion);
+    const timer = window.setTimeout(() => {
+      void handleCheckForUpdates(true);
+    }, 4500);
+    return () => window.clearTimeout(timer);
+  }, [handleCheckForUpdates]);
 
   useEffect(() => {
     document.documentElement.setAttribute(
@@ -348,6 +426,7 @@ export function App() {
     let unlistenCalStarted: (() => void) | undefined;
     let unlistenTrayNew: (() => void) | undefined;
     let unlistenTrayToggle: (() => void) | undefined;
+    let unlistenTrayUpdates: (() => void) | undefined;
     let unlistenRecChanged: (() => void) | undefined;
     let unlistenVoiceProg: (() => void) | undefined;
 
@@ -448,6 +527,11 @@ export function App() {
           }
         }
       });
+      unlistenTrayUpdates = await api.onTrayCheckUpdates(() => {
+        setSettingsInitialTab("general");
+        setSettingsOpen(true);
+        void handleCheckForUpdates(false);
+      });
       unlistenRecChanged = await api.onRecordingStatusChanged((st) => {
         setRecordingStatus(st);
       });
@@ -466,6 +550,7 @@ export function App() {
       unlistenCalStarted?.();
       unlistenTrayNew?.();
       unlistenTrayToggle?.();
+      unlistenTrayUpdates?.();
       unlistenRecChanged?.();
       unlistenVoiceProg?.();
     };
@@ -1420,6 +1505,13 @@ export function App() {
           voiceprintProgress={voiceprintProgress}
           providers={providers}
           providerConfigs={providerConfigs}
+          appVersion={appVersion}
+          updateState={updateState}
+          updateInfo={updateInfo}
+          updateProgressPct={updateProgressPct}
+          updateError={updateError}
+          onCheckForUpdates={() => handleCheckForUpdates(false)}
+          onInstallUpdate={handleInstallUpdate}
           onClose={() => setSettingsOpen(false)}
           onSaveSettings={handleSaveSettings}
           onSaveProviderConfigs={handleSaveProviderConfigs}
@@ -1433,6 +1525,75 @@ export function App() {
           onEnrollVoiceprint={handleEnrollVoiceprint}
           onClearVoiceprint={handleClearVoiceprint}
         />
+
+        {/* Subtle Auto-Update Notification Pill */}
+        {!updateBannerDismissed &&
+          updateInfo &&
+          (updateState === "available" ||
+            updateState === "downloading" ||
+            updateState === "installing") && (
+            <div className="fixed bottom-4 left-4 z-40 flex max-w-[300px] items-center gap-2.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3.5 py-2.5 shadow-lg">
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-scale-sm font-semibold text-[var(--text-primary)]">
+                  {t.updatesAvailable(updateInfo.version)}
+                </div>
+                {updateState === "downloading" ||
+                updateState === "installing" ? (
+                  <div className="mt-1 space-y-1">
+                    <div className="h-1 w-full overflow-hidden rounded-full bg-[var(--bg-subtle)]">
+                      <div
+                        className="h-full bg-[var(--accent)] transition-[width] duration-200"
+                        style={{
+                          width: `${
+                            updateState === "installing"
+                              ? 100
+                              : updateProgressPct ?? 35
+                          }%`,
+                        }}
+                      />
+                    </div>
+                    <div className="text-scale-sm text-[var(--text-secondary)]">
+                      {updateState === "installing"
+                        ? t.updatesInstalling
+                        : t.updatesDownloading(updateProgressPct)}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="mt-1.5 flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleInstallUpdate()}
+                      className="cn-transition inline-flex items-center gap-1 rounded-md bg-[var(--accent)] px-2.5 py-1 text-scale-sm font-medium text-[var(--accent-ink)] hover:opacity-90 cursor-pointer"
+                    >
+                      <Download className="h-3 w-3" />
+                      <span>{t.updatesInstallBtn}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setUpdateBannerDismissed(true)}
+                      className="cn-transition rounded-md px-1.5 py-1 text-scale-sm text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                    >
+                      {t.updatesDismiss}
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {updateState === "downloading" ||
+              updateState === "installing" ? (
+                <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[var(--accent)]" />
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setUpdateBannerDismissed(true)}
+                  aria-label={t.updatesDismiss}
+                  className="cn-transition self-start rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+          )}
 
         {/* Toast Notification */}
         {toast && (
