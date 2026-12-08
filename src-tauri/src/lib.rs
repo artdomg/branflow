@@ -11,10 +11,12 @@ mod recording;
 mod transcribe;
 mod tray;
 
+use std::fs::OpenOptions;
+use std::io::Write;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use chrono::{Duration, Utc};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
@@ -37,7 +39,8 @@ use crate::models::{
 use crate::recording::RecordingManager;
 use crate::transcribe::{
     available_models, build_whisper_prompt, cleanup, download_whisper_model,
-    resolve_active_model_path, SharedWhisperEngine, WhisperEngine,
+    ensure_silero_vad_model, resolve_active_model_path, resolve_silero_vad_path,
+    SharedWhisperEngine, WhisperEngine,
 };
 
 pub struct AppState {
@@ -237,6 +240,9 @@ fn get_system_diagnostics(state: State<'_, AppState>) -> serde_json::Value {
     serde_json::json!({
         "platform": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
+        "chipName": audio::system_chip_name(),
+        "totalMemoryGb": audio::system_memory_gb(),
+        "recommendedModelId": transcribe::recommend_whisper_model_for_host(),
         "micPermission": audio::mic_permission_status(),
         "dbPath": state.db_path.to_string_lossy(),
         "modelsDir": state.models_dir.to_string_lossy(),
@@ -342,8 +348,18 @@ fn clear_user_voice_profile(state: State<'_, AppState>) -> Result<UserVoiceProfi
 }
 
 #[tauri::command]
-fn stop_recording(app: AppHandle, state: State<'_, AppState>) -> Result<RecordingStatus, String> {
-    let status = state.recorder.stop(&state.db).map_err(|e| e.to_string())?;
+async fn stop_recording(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<RecordingStatus, String> {
+    let pending = state.recorder.status().pending_chunks;
+    let _ = app.emit("recording:stopping", pending);
+    let recorder = state.recorder.clone();
+    let db = state.db.clone();
+    let status = tokio::task::spawn_blocking(move || recorder.stop(&db))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
     tray::refresh_tray_menu(&app);
     Ok(status)
 }
@@ -373,6 +389,7 @@ async fn import_and_transcribe_audio(
 
     let db = state.db.clone();
     let whisper = state.whisper.clone();
+    let vad_path = resolve_silero_vad_path(&state.models_dir);
     let mid = meeting_id.clone();
     let fpath = PathBuf::from(&file_path);
 
@@ -446,16 +463,22 @@ async fn import_and_transcribe_audio(
                 Some(prompt.as_str())
             };
 
-            if let Ok(Some((text, confidence))) =
-                whisper.transcribe_chunk(&model_path, &chunk.samples, &effective_language, prompt_opt)
-            {
-                if !recent_tail.is_empty() {
-                    recent_tail.push(' ');
-                }
-                recent_tail.push_str(&text);
-                let chars: Vec<char> = recent_tail.chars().collect();
-                if chars.len() > 220 {
-                    recent_tail = chars[chars.len() - 220..].iter().collect();
+            if let Ok(Some((text, confidence))) = whisper.transcribe_chunk(
+                &model_path,
+                vad_path.as_deref(),
+                &chunk.samples,
+                &effective_language,
+                prompt_opt,
+            ) {
+                if confidence >= 0.62 {
+                    if !recent_tail.is_empty() {
+                        recent_tail.push(' ');
+                    }
+                    recent_tail.push_str(&text);
+                    let chars: Vec<char> = recent_tail.chars().collect();
+                    if chars.len() > 140 {
+                        recent_tail = chars[chars.len() - 140..].iter().collect();
+                    }
                 }
 
                 let seg = db.insert_transcript_segment(
@@ -1123,6 +1146,7 @@ pub fn run() {
                 .app_data_dir()
                 .expect("No se pudo resolver el directorio de datos de la app");
             std::fs::create_dir_all(&app_data_dir)?;
+            init_file_logger(&app_data_dir);
 
             // Seamlessly migrate existing local data & downloaded Whisper models from legacy CallNotes dir if present
             migrate_legacy_data_dir(&app_data_dir);
@@ -1134,10 +1158,26 @@ pub fn run() {
             std::fs::create_dir_all(&recordings_dir)?;
 
             let db = Arc::new(Database::open(&db_path)?);
+            if let Ok(recovered) = db.recover_stale_recordings() {
+                if recovered > 0 {
+                    log::info!(
+                        "Recuperadas {} grabaciones que quedaron abiertas tras cierre anterior",
+                        recovered
+                    );
+                }
+            }
             let recorder = Arc::new(RecordingManager::new());
             let whisper = Arc::new(WhisperEngine::new());
             let providers = Arc::new(ProviderRegistry::with_defaults());
             let calendar = Arc::new(CalendarManager::new());
+
+            // Silently fetch tiny (~885 KB) Silero VAD model in background so Whisper strips non-speech cleanly
+            let bg_models_dir = models_dir.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Err(e) = ensure_silero_vad_model(bg_models_dir).await {
+                    log::warn!("Silero VAD no disponible todavia (se reintentara): {}", e);
+                }
+            });
 
             app.manage(AppState {
                 db,
@@ -1242,12 +1282,79 @@ pub fn run() {
         ])
         .build(tauri::generate_context!())
         .expect("Error al iniciar BranFlow")
-        .run(|app_handle, event| {
+        .run(|app_handle, event| match event {
             #[cfg(target_os = "macos")]
-            if let RunEvent::Reopen { .. } = event {
+            RunEvent::Reopen { .. } => {
                 tray::show_main_window(app_handle);
             }
+            RunEvent::ExitRequested { .. } | RunEvent::Exit => {
+                // Ensure Cmd+Q or Dock Quit cleanly flushes buffered utterances & queued Whisper jobs
+                let state = app_handle.state::<AppState>();
+                if state.recorder.status().is_recording {
+                    log::info!("Flushing active recording before exit...");
+                    let _ = state.recorder.stop(&state.db);
+                }
+            }
+            _ => {}
         });
+}
+
+struct FileLogger {
+    file: Mutex<std::fs::File>,
+}
+
+impl log::Log for FileLogger {
+    fn enabled(&self, metadata: &log::Metadata) -> bool {
+        metadata.level() <= log::Level::Info
+    }
+
+    fn log(&self, record: &log::Record) {
+        if !self.enabled(record.metadata()) {
+            return;
+        }
+        let line = format!(
+            "[{}] {:<5} [{}] {}\n",
+            Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            record.level(),
+            record.target(),
+            record.args()
+        );
+        #[cfg(debug_assertions)]
+        eprint!("{}", line);
+        if let Ok(mut f) = self.file.lock() {
+            let _ = f.write_all(line.as_bytes());
+        }
+    }
+
+    fn flush(&self) {
+        if let Ok(mut f) = self.file.lock() {
+            let _ = f.flush();
+        }
+    }
+}
+
+fn init_file_logger(app_data_dir: &std::path::Path) {
+    let log_path = app_data_dir.join("branflow.log");
+    // Truncate if log grew beyond 2 MB across sessions
+    let truncate = log_path
+        .metadata()
+        .map(|m| m.len() > 2 * 1024 * 1024)
+        .unwrap_or(false);
+    let file_res = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .append(!truncate)
+        .truncate(truncate)
+        .open(&log_path);
+
+    if let Ok(file) = file_res {
+        let logger: &'static FileLogger = Box::leak(Box::new(FileLogger {
+            file: Mutex::new(file),
+        }));
+        if log::set_logger(logger).is_ok() {
+            log::set_max_level(log::LevelFilter::Info);
+        }
+    }
 }
 
 fn migrate_legacy_data_dir(new_dir: &std::path::Path) {

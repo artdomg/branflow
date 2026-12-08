@@ -941,15 +941,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           {t.voiceFilterStrictnessLabel}
                         </label>
                         <span className="text-scale-sm text-[var(--text-muted)] tabular-nums">
-                          {Math.round((draft.voiceFilterStrictness ?? 0.76) * 100)}%
+                          {Math.round((draft.voiceFilterStrictness ?? 0.72) * 100)}%
                         </span>
                       </div>
                       <input
                         type="range"
-                        min={0.64}
+                        min={0.58}
                         max={0.86}
                         step={0.02}
-                        value={draft.voiceFilterStrictness ?? 0.76}
+                        value={draft.voiceFilterStrictness ?? 0.72}
                         onChange={(e) =>
                           update(
                             "voiceFilterStrictness",
@@ -1112,14 +1112,36 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </label>
 
               <div className="space-y-2.5">
-                <div className="text-scale-sm font-medium text-[var(--text-primary)]">
-                  {t.whisperModelsLabel}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-scale-sm font-medium text-[var(--text-primary)]">
+                    {t.whisperModelsLabel}
+                  </div>
                 </div>
+                {diagnostics?.chipName &&
+                  diagnostics?.totalMemoryGb &&
+                  diagnostics?.recommendedModelId && (
+                    <div className="rounded-lg border border-[var(--accent)]/25 bg-[var(--accent-soft)] px-3 py-2 text-scale-sm text-[var(--accent)]">
+                      {t.whisperHardwareHint(
+                        diagnostics.chipName,
+                        diagnostics.totalMemoryGb,
+                        t.models[diagnostics.recommendedModelId]?.name ??
+                          models.find(
+                            (m) => m.id === diagnostics.recommendedModelId
+                          )?.name ??
+                          diagnostics.recommendedModelId
+                      )}
+                    </div>
+                  )}
                 <div className="divide-y divide-[var(--border)] rounded-xl border border-[var(--border)]">
                   {models.map((m) => {
                     const prog = downloadProgress[m.id];
                     const isDownloading = prog && !prog.done && !prog.error;
                     const isSelected = draft.whisperModel === m.id;
+                    const isRecommended = Boolean(
+                      m.recommended ||
+                        (diagnostics?.recommendedModelId &&
+                          diagnostics.recommendedModelId === m.id)
+                    );
                     const localized = t.models[m.id];
                     return (
                       <div
@@ -1135,11 +1157,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             className="mt-1 accent-[var(--accent)]"
                           />
                           <div className="min-w-0">
-                            <div className="text-scale-sm font-medium text-[var(--text-primary)]">
-                              {localized?.name ?? m.name}{" "}
+                            <div className="flex flex-wrap items-center gap-1.5 text-scale-sm font-medium text-[var(--text-primary)]">
+                              <span>{localized?.name ?? m.name}</span>
                               <span className="font-normal text-[var(--text-muted)] tabular-nums">
-                                ({m.sizeMb} MB)
+                                (
+                                {m.sizeMb >= 1024
+                                  ? `${(m.sizeMb / 1024).toFixed(1)} GB`
+                                  : `${m.sizeMb} MB`}
+                                )
                               </span>
+                              {isRecommended && (
+                                <span className="rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-[0.7rem] font-semibold text-[var(--accent)]">
+                                  {t.whisperRecommendedBadge}
+                                </span>
+                              )}
                             </div>
                             <p className="text-scale-sm text-[var(--text-secondary)]">
                               {localized?.description ?? m.description}

@@ -335,6 +335,7 @@ export interface WhisperModelInfo {
   downloadUrl: string;
   downloaded: boolean;
   localPath: string | null;
+  recommended?: boolean;
 }
 
 export interface UserVoiceProfileSummary {
@@ -363,6 +364,7 @@ export interface AudioLevelsEvent {
   micActive: boolean;
   micMuted?: boolean;
   filteredMicCount?: number;
+  pendingChunks?: number;
 }
 
 export interface ModelDownloadProgress {
@@ -384,12 +386,16 @@ export interface RecordingStatus {
   systemAudioActive: boolean;
   micActive: boolean;
   whisperReady: boolean;
+  pendingChunks?: number;
   warning: string | null;
 }
 
 export interface SystemDiagnostics {
   platform: string;
   arch: string;
+  chipName?: string;
+  totalMemoryGb?: number;
+  recommendedModelId?: string;
   micPermission: string;
   dbPath: string;
   modelsDir: string;

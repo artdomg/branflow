@@ -31,6 +31,7 @@ impl Database {
             PRAGMA journal_mode = WAL;
             PRAGMA foreign_keys = ON;
             PRAGMA synchronous = NORMAL;
+            PRAGMA busy_timeout = 5000;
             ",
         )?;
 
@@ -733,6 +734,17 @@ impl Database {
             )?;
         }
         Ok(())
+    }
+
+    pub fn recover_stale_recordings(&self) -> Result<usize> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().unwrap();
+        let updated = conn.execute(
+            "UPDATE meetings SET status = 'completed', ended_at = COALESCE(ended_at, ?1), updated_at = ?1
+             WHERE status = 'recording'",
+            params![now],
+        )?;
+        Ok(updated)
     }
 
     pub fn delete_meeting(&self, meeting_id: &str) -> Result<()> {

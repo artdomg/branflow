@@ -137,7 +137,13 @@ If every segment is already accurate, return [].";
             let seg = &detail.segments[item.index];
             match item.action.trim().to_lowercase().as_str() {
                 "delete" | "remove" => {
-                    all_ops.push(SegmentCleanupOp::Delete { id: seg.id.clone() });
+                    // Safety guardrail: never let AI cleanup delete substantial spoken turns.
+                    // Only short/low-confidence turns or obvious Whisper hallucinations can be deleted.
+                    let is_substantial = seg.text.trim().len() > 80 && seg.confidence >= 0.45;
+                    let is_known_hallucination = clean_whisper_output(&seg.text).is_empty();
+                    if !is_substantial || is_known_hallucination {
+                        all_ops.push(SegmentCleanupOp::Delete { id: seg.id.clone() });
+                    }
                 }
                 "edit" | "fix" | "update" => {
                     let cleaned = item.text.trim().to_string();

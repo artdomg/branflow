@@ -197,7 +197,7 @@ fn default_calendar_prompt_timeout_secs() -> u32 {
 }
 
 fn default_voice_filter_strictness() -> f32 {
-    0.76
+    0.72
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -288,7 +288,7 @@ pub struct AppSettings {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
-            whisper_model: "base".to_string(),
+            whisper_model: crate::transcribe::recommend_whisper_model_for_host().to_string(),
             custom_model_path: None,
             language: "es".to_string(),
             custom_vocabulary: String::new(),
@@ -300,7 +300,7 @@ impl Default for AppSettings {
             save_audio_wav: false,
             diarization_sensitivity: 0.78,
             voice_filter_enabled: true,
-            voice_filter_strictness: 0.76,
+            voice_filter_strictness: 0.72,
             mic_proximity_gate: 0.0,
             llm_provider: "local_builtin".to_string(),
             llm_base_url: "http://localhost:11434/v1".to_string(),
@@ -388,6 +388,8 @@ pub struct WhisperModelInfo {
     pub download_url: String,
     pub downloaded: bool,
     pub local_path: Option<String>,
+    #[serde(default)]
+    pub recommended: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -398,6 +400,8 @@ pub struct UserVoiceProfile {
     pub rms_baseline: f32,
     pub sample_secs: f32,
     pub enrolled_at: String,
+    #[serde(default)]
+    pub mic_device_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -434,6 +438,8 @@ pub struct AudioLevelsEvent {
     pub mic_muted: bool,
     #[serde(default)]
     pub filtered_mic_count: u32,
+    #[serde(default)]
+    pub pending_chunks: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -461,6 +467,8 @@ pub struct RecordingStatus {
     pub system_audio_active: bool,
     pub mic_active: bool,
     pub whisper_ready: bool,
+    #[serde(default)]
+    pub pending_chunks: u32,
     pub warning: Option<String>,
 }
 

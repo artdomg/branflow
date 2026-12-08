@@ -58,6 +58,7 @@ interface NoteWorkspaceProps {
   aiCliProviders: AiCliProviderInfo[];
   recordingStatus: RecordingStatus;
   audioLevels: AudioLevelsEvent | null;
+  isStoppingRecording: boolean;
   isEnhancing: boolean;
   isCleaningTranscript: boolean;
   canUndoCleanup: boolean;
@@ -124,6 +125,7 @@ export const NoteWorkspace: React.FC<NoteWorkspaceProps> = ({
   aiCliProviders,
   recordingStatus,
   audioLevels,
+  isStoppingRecording,
   isEnhancing,
   isCleaningTranscript,
   canUndoCleanup,
@@ -817,13 +819,20 @@ export const NoteWorkspace: React.FC<NoteWorkspaceProps> = ({
               <>
                 <button
                   type="button"
+                  disabled={isStoppingRecording}
                   onClick={onStopRecording}
-                  title={t.stopRecording}
-                  className="cn-transition flex items-center gap-1.5 whitespace-nowrap rounded-xl bg-[var(--recording)] px-2.5 @[520px]:px-3 py-1.5 text-scale-sm font-medium text-white hover:opacity-90 cursor-pointer"
+                  title={isStoppingRecording ? t.stoppingRecording : t.stopRecording}
+                  className="cn-transition flex items-center gap-1.5 whitespace-nowrap rounded-xl bg-[var(--recording)] px-2.5 @[520px]:px-3 py-1.5 text-scale-sm font-medium text-white hover:opacity-90 disabled:opacity-70 cursor-pointer"
                 >
-                  <Square className="h-3 w-3 fill-current" />
+                  {isStoppingRecording ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <Square className="h-3 w-3 fill-current" />
+                  )}
                   <span className="tabular-nums">
-                    {formatDuration(elapsedSecs)}
+                    {isStoppingRecording
+                      ? t.stoppingRecording
+                      : formatDuration(elapsedSecs)}
                   </span>
                 </button>
 
