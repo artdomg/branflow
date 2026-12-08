@@ -29,6 +29,7 @@ pub struct UtteranceSegmenter {
     soft_max_speech_samples: usize,
     hard_max_speech_samples: usize,
     soft_pause_samples: usize,
+    overlap_samples: usize,
     noise_floor: f32,
     total_samples_seen: u64,
 }
@@ -37,20 +38,25 @@ impl UtteranceSegmenter {
     pub fn new() -> Self {
         let sr = TARGET_SAMPLE_RATE as usize;
         Self {
-            pre_roll: VecDeque::with_capacity(sr / 3),
-            pre_roll_max: (sr * 300) / 1000,         // 300ms pre-roll
-            active_buffer: Vec::with_capacity(sr * 12),
+            pre_roll: VecDeque::with_capacity(sr / 2),
+            pre_roll_max: (sr * 350) / 1000,         // 350ms pre-roll preserves initial consonants
+            active_buffer: Vec::with_capacity(sr * 16),
             in_speech: false,
             speech_start_ms: 0,
             silence_samples: 0,
-            max_silence_samples: (sr * 750) / 1000,    // 750ms pause closes an utterance
-            min_speech_samples: (sr * 600) / 1000,     // Ignore short clicks/blips < 600ms
-            soft_max_speech_samples: sr * 10,          // After 10s, look for a natural breath/micro-pause
-            hard_max_speech_samples: sr * 20,          // Never exceed 20s per chunk
-            soft_pause_samples: (sr * 180) / 1000,     // 180ms dip is enough to split cleanly between phrases
-            noise_floor: 0.004,
+            max_silence_samples: (sr * 900) / 1000,  // 900ms pause closes an utterance naturally
+            min_speech_samples: (sr * 450) / 1000,   // Keep brief replies ("yes", "ok") while ignoring blips
+            soft_max_speech_samples: sr * 14,        // After 14s, split cleanly on a breath/micro-pause
+            hard_max_speech_samples: sr * 24,        // Cap at 24s (safely within Whisper's 30s window)
+            soft_pause_samples: (sr * 240) / 1000,   // 240ms dip avoids splitting inside stop consonants
+            overlap_samples: (sr * 400) / 1000,      // 400ms overlap on hard splits prevents sliced words
+            noise_floor: 0.003,
             total_samples_seen: 0,
         }
+    }
+
+    pub fn is_in_speech(&self) -> bool {
+        self.in_speech
     }
 
     /// Feeds 16 kHz mono samples and returns zero or more completed speech chunks.
@@ -70,12 +76,12 @@ impl UtteranceSegmenter {
                 (sq / frame.len().max(1) as f32).sqrt()
             };
 
-            // Adaptive noise floor (only update during quiet periods)
+            // Adaptive noise floor (kept conservative so steady room hum never masks soft voices)
             if !self.in_speech && !gated {
-                self.noise_floor = (self.noise_floor * 0.97 + rms * 0.03).clamp(0.002, 0.02);
+                self.noise_floor = (self.noise_floor * 0.97 + rms * 0.03).clamp(0.0012, 0.009);
             }
 
-            let speech_thresh = (self.noise_floor * 2.8).max(0.012);
+            let speech_thresh = (self.noise_floor * 2.4).max(0.006);
             let is_voiced = !gated && rms >= speech_thresh;
 
             if is_voiced {
@@ -91,19 +97,25 @@ impl UtteranceSegmenter {
 
                 if self.active_buffer.len() >= self.hard_max_speech_samples {
                     let end_ms = ((self.total_samples_seen * 1000) / TARGET_SAMPLE_RATE as u64) as i64;
+                    let overlap_len = self.overlap_samples.min(self.active_buffer.len());
+                    let tail_overlap =
+                        self.active_buffer[self.active_buffer.len() - overlap_len..].to_vec();
                     let chunk_samples = std::mem::take(&mut self.active_buffer);
                     out.push(SpeechChunk {
                         samples: chunk_samples,
                         start_ms: self.speech_start_ms,
                         end_ms,
                     });
-                    self.speech_start_ms = end_ms;
+                    let overlap_ms =
+                        ((overlap_len as u64 * 1000) / TARGET_SAMPLE_RATE as u64) as i64;
+                    self.active_buffer = tail_overlap;
+                    self.speech_start_ms = (end_ms - overlap_ms).max(0);
                 }
             } else if self.in_speech {
                 self.silence_samples += frame.len();
                 self.active_buffer.extend_from_slice(frame);
 
-                // Split cleanly on a short 180ms micro-pause once past 10s so we don't chop mid-word
+                // Split cleanly on a 240ms breath/micro-pause once past 14s so we don't chop mid-word
                 let hit_soft_pause = self.active_buffer.len() >= self.soft_max_speech_samples
                     && self.silence_samples >= self.soft_pause_samples;
 
@@ -132,14 +144,26 @@ impl UtteranceSegmenter {
     }
 
     fn finalize_active(&mut self, current_ms: i64) -> Option<SpeechChunk> {
+        let trailing_silence = self.silence_samples;
         self.in_speech = false;
         self.silence_samples = 0;
-        let buf = std::mem::take(&mut self.active_buffer);
+        let mut buf = std::mem::take(&mut self.active_buffer);
+
+        // Trim excessive trailing silence beyond 220ms so Whisper doesn't get dead-air tails
+        // that inflate no_speech_probability or trigger subtitle hallucinations.
+        let keep_tail = ((TARGET_SAMPLE_RATE as usize) * 220) / 1000;
+        let trim = trailing_silence.saturating_sub(keep_tail);
+        if trim > 0 && buf.len() > trim + self.min_speech_samples {
+            buf.truncate(buf.len() - trim);
+        }
+
         if buf.len() >= self.min_speech_samples {
+            let trimmed_ms = ((trim as u64 * 1000) / TARGET_SAMPLE_RATE as u64) as i64;
+            let end_ms = (current_ms - trimmed_ms).max(self.speech_start_ms + 350);
             Some(SpeechChunk {
                 samples: buf,
                 start_ms: self.speech_start_ms,
-                end_ms: current_ms.max(self.speech_start_ms + 400),
+                end_ms,
             })
         } else {
             None
@@ -753,12 +777,14 @@ pub fn compute_active_rms(samples: &[f32]) -> f32 {
 }
 
 /// Verifies whether a microphone speech chunk matches the enrolled local user's voiceprint.
-/// Combines 52-D acoustic cosine similarity, F0 pitch consistency, and a soft far-field proximity check
-/// so other people speaking in the same room (e.g. while muted on Zoom/Meet) are cleanly ignored.
+/// Combines 52-D acoustic cosine similarity, F0 pitch consistency, and a gentle far-field check,
+/// while automatically relaxing when the user switched to a different microphone (e.g. AirPods vs MacBook mic)
+/// so their own voice isn't silently dropped.
 pub fn verify_speaker_voiceprint(
     samples: &[f32],
     profile: &UserVoiceProfile,
     strictness: f32,
+    active_mic_name: Option<&str>,
 ) -> VoiceVerifyResult {
     let chunk_rms = compute_active_rms(samples);
     if profile.embedding.len() != EMBEDDING_DIM {
@@ -778,25 +804,41 @@ pub fn verify_speaker_voiceprint(
         };
     }
 
+    let different_mic = match (
+        profile.mic_device_name.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+        active_mic_name.map(str::trim).filter(|s| !s.is_empty()),
+    ) {
+        (Some(enrolled), Some(active)) => !enrolled.eq_ignore_ascii_case(active),
+        // Legacy profile without stored mic name: be slightly tolerant to avoid false rejections
+        (None, Some(_)) => true,
+        _ => false,
+    };
+
     let cos = cosine_similarity(&fp.embedding, &profile.embedding);
     let mut score = cos;
 
     // Penalize large F0 pitch divergence (e.g. another person with distinct vocal pitch in the room)
     if fp.pitch_hz > 55.0 && profile.pitch_hz > 55.0 {
         let ratio = (fp.pitch_hz / profile.pitch_hz).max(profile.pitch_hz / fp.pitch_hz);
-        if ratio > 1.32 {
-            score -= ((ratio - 1.32) * 0.42).min(0.28);
+        if ratio > 1.38 {
+            score -= ((ratio - 1.38) * 0.38).min(0.24);
         }
     }
 
-    // Soft far-field penalty: voices far from the laptop mic arrive much quieter than close-talk baseline
-    if profile.rms_baseline > 0.015 && chunk_rms < profile.rms_baseline * 0.22 {
-        score -= 0.14;
+    // Only apply far-field RMS penalty when using the SAME microphone (AirPods vs MacBook mic gains differ widely)
+    if !different_mic && profile.rms_baseline > 0.015 && chunk_rms < profile.rms_baseline * 0.16 {
+        score -= 0.08;
     }
 
-    let threshold = strictness.clamp(0.58, 0.90);
+    let base_threshold = strictness.clamp(0.56, 0.86);
+    let effective_threshold = if different_mic {
+        (base_threshold - 0.10).max(0.52)
+    } else {
+        base_threshold
+    };
+
     VoiceVerifyResult {
-        matched: score >= threshold,
+        matched: score >= effective_threshold,
         score,
         chunk_rms,
     }
@@ -908,20 +950,53 @@ mod tests {
             rms_baseline: compute_active_rms(&owner_enroll),
             sample_secs: 3.0,
             enrolled_at: "2026-12-04T00:00:00Z".into(),
+            mic_device_name: Some("MacBook Pro Microphone".into()),
         };
 
-        let owner_check = verify_speaker_voiceprint(&owner_call, &profile, 0.76);
+        let owner_check =
+            verify_speaker_voiceprint(&owner_call, &profile, 0.76, Some("MacBook Pro Microphone"));
         assert!(
             owner_check.matched,
             "Owner voice should match (score={})",
             owner_check.score
         );
 
-        let room_check = verify_speaker_voiceprint(&room_person, &profile, 0.76);
+        let room_check =
+            verify_speaker_voiceprint(&room_person, &profile, 0.76, Some("MacBook Pro Microphone"));
         assert!(
             !room_check.matched,
             "Different person in room should be rejected (score={})",
             room_check.score
+        );
+    }
+
+    #[test]
+    fn segmenter_captures_quiet_speech_and_overlaps_long_turns() {
+        let mut seg = UtteranceSegmenter::new();
+        // Quiet speaker (~0.008 RMS) should still be captured (previously dropped by 0.012 floor)
+        let quiet_speech: Vec<f32> = (0..16_000)
+            .map(|i| 0.0115 * (2.0 * PI * 220.0 * i as f32 / 16_000.0).sin())
+            .collect();
+        let silence = vec![0.0f32; 16_000];
+        let mut chunks = seg.push(&quiet_speech, false);
+        chunks.extend(seg.push(&silence, false));
+        assert_eq!(chunks.len(), 1, "Quiet voice should be segmented");
+
+        // Continuous 26s utterance should hard-split at 24s with 400ms overlap
+        let mut seg2 = UtteranceSegmenter::new();
+        let long_speech: Vec<f32> = (0..(16_000 * 26))
+            .map(|i| 0.08 * (2.0 * PI * 180.0 * i as f32 / 16_000.0).sin())
+            .collect();
+        let mut long_chunks = seg2.push(&long_speech, false);
+        if let Some(last) = seg2.flush() {
+            long_chunks.push(last);
+        }
+        assert_eq!(long_chunks.len(), 2);
+        assert!(
+            long_chunks[1].start_ms < long_chunks[0].end_ms,
+            "Hard-split chunks should overlap to avoid cutting mid-word ({} vs {})",
+            long_chunks[1].start_ms,
+            long_chunks[0].end_ms
         );
     }
 }

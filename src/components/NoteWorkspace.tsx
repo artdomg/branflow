@@ -40,7 +40,7 @@ import {
   languageShortLabel,
 } from "../lib/format";
 import { isTauriRuntime } from "../lib/api";
-import { useI18n } from "../lib/i18n";
+import { formatRecordingWarning, useI18n } from "../lib/i18n";
 import { MarkdownView } from "./MarkdownView";
 import { ActionItemsView } from "./ActionItemsView";
 
@@ -58,6 +58,7 @@ interface NoteWorkspaceProps {
   aiCliProviders: AiCliProviderInfo[];
   recordingStatus: RecordingStatus;
   audioLevels: AudioLevelsEvent | null;
+  isStoppingRecording: boolean;
   isEnhancing: boolean;
   isCleaningTranscript: boolean;
   canUndoCleanup: boolean;
@@ -124,6 +125,7 @@ export const NoteWorkspace: React.FC<NoteWorkspaceProps> = ({
   aiCliProviders,
   recordingStatus,
   audioLevels,
+  isStoppingRecording,
   isEnhancing,
   isCleaningTranscript,
   canUndoCleanup,
@@ -646,7 +648,9 @@ export const NoteWorkspace: React.FC<NoteWorkspaceProps> = ({
 
           {isRecordingThis && recordingStatus.warning && (
             <div className="mt-4 flex items-center justify-between gap-3 rounded-lg border border-[var(--border)] bg-[var(--bg-sidebar)] px-3.5 py-2.5 text-scale-sm text-[var(--text-secondary)]">
-              <span>{recordingStatus.warning}</span>
+              <span>
+                {formatRecordingWarning(recordingStatus.warning, t)}
+              </span>
               <button
                 type="button"
                 onClick={onOpenSettings}
@@ -817,13 +821,20 @@ export const NoteWorkspace: React.FC<NoteWorkspaceProps> = ({
               <>
                 <button
                   type="button"
+                  disabled={isStoppingRecording}
                   onClick={onStopRecording}
-                  title={t.stopRecording}
-                  className="cn-transition flex items-center gap-1.5 whitespace-nowrap rounded-xl bg-[var(--recording)] px-2.5 @[520px]:px-3 py-1.5 text-scale-sm font-medium text-white hover:opacity-90 cursor-pointer"
+                  title={isStoppingRecording ? t.stoppingRecording : t.stopRecording}
+                  className="cn-transition flex items-center gap-1.5 whitespace-nowrap rounded-xl bg-[var(--recording)] px-2.5 @[520px]:px-3 py-1.5 text-scale-sm font-medium text-white hover:opacity-90 disabled:opacity-70 cursor-pointer"
                 >
-                  <Square className="h-3 w-3 fill-current" />
+                  {isStoppingRecording ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <Square className="h-3 w-3 fill-current" />
+                  )}
                   <span className="tabular-nums">
-                    {formatDuration(elapsedSecs)}
+                    {isStoppingRecording
+                      ? t.stoppingRecording
+                      : formatDuration(elapsedSecs)}
                   </span>
                 </button>
 

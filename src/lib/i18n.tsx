@@ -117,6 +117,11 @@ export const MESSAGES = {
     copied: "Copiado",
     exportMarkdownTitle: "Exportar a archivo Markdown (.md)",
     deleteMeetingTitle: "Eliminar llamada",
+    deleteMeetingConfirmTitle: "¿Eliminar esta llamada?",
+    deleteMeetingConfirmBody: (title: string) =>
+      `Se eliminarán permanentemente «${title}», sus notas, su transcripción y sus action items. Esta acción no se puede deshacer.`,
+    deleteMeetingConfirmBtn: "Eliminar llamada",
+    deletingMeeting: "Eliminando…",
     toggleTranscriptAria: "Alternar panel de transcripción",
     toggleTranscriptTitle: "Transcripción y participantes (⌘\\)",
     transcriptCount: (n: number) => `Transcripción (${n})`,
@@ -145,6 +150,7 @@ export const MESSAGES = {
       "Pulsa «Mejorar notas» en la barra inferior para sintetizar tus apuntes con la transcripción.",
     recordCall: "Grabar llamada",
     stopRecording: "Detener grabación",
+    stoppingRecording: "Finalizando…",
     pause: "Pausar",
     resume: "Reanudar",
     muteMicTitle: "Silenciar solo mi micrófono (⌘⇧M) — sigue grabando la llamada",
@@ -409,6 +415,9 @@ export const MESSAGES = {
       "Puedes cambiar el idioma de forma individual en cualquier grabación.",
     whisperModelsLabel:
       "Modelos Whisper acelerados por Metal (100% offline)",
+    whisperRecommendedBadge: "Recomendado",
+    whisperHardwareHint: (chip: string, ramGb: number, modelName: string) =>
+      `Ideal para tu equipo (${chip} · ${ramGb} GB): ${modelName}`,
     modelReady: "Listo",
     download: "Descargar",
     aiEngineLabel: "Motor de IA (Action Items, Mejorar notas y Preguntar)",
@@ -485,6 +494,20 @@ export const MESSAGES = {
       `Audio transcrito: ${segs} intervenciones y ${spks} voces detectadas.`,
     toastCited: (name: string) => `Cita de ${name} agregada a tus notas.`,
     toastModelError: (e: string) => `Error descargando modelo: ${e}`,
+    recWarnNoWhisperModel:
+      "No hay ningún modelo Whisper descargado todavía. Descarga un modelo en Ajustes para transcribir automáticamente.",
+    recWarnVoiceprintRelaxed:
+      "«Solo mi voz» rechazó 5 intervenciones del micrófono (micrófono distinto o calibración) y se desactivó temporalmente en esta llamada para no perder tu voz. Recalibra en Ajustes → Audio.",
+    recWarnMicSilentTcc:
+      "Tu micrófono solo envía silencio. Revisa Ajustes del Sistema → Privacidad y seguridad → Micrófono para BranFlow.",
+    recWarnWorkerStopped:
+      "El proceso de transcripción se detuvo inesperadamente. Detén y reinicia la grabación.",
+    recWarnMicStartError: (detail: string) => `Micrófono: ${detail}`,
+    recWarnSystemAudioStartError: (detail: string) =>
+      `Audio del sistema: ${detail}`,
+    recWarnWhisperError: (detail: string) => `Error al transcribir: ${detail}`,
+    recWarnSaveSegmentError: (detail: string) =>
+      `Error al guardar la transcripción: ${detail}`,
     detectedCallTitle: (app: string, time: string) =>
       `Llamada en ${app} (${time})`,
     newMeetingDefaultTitle: "Nueva llamada",
@@ -531,9 +554,9 @@ export const MESSAGES = {
           "Ultra ligero y rápido. Ideal para pruebas rápidas o equipos con poca memoria.",
       },
       base: {
-        name: "Whisper Base (Recomendado)",
+        name: "Whisper Base",
         description:
-          "Equilibrio óptimo entre velocidad en tiempo real y precisión en español e inglés.",
+          "Muy ligero y rápido para empezar en cualquier equipo.",
       },
       small: {
         name: "Whisper Small",
@@ -543,7 +566,22 @@ export const MESSAGES = {
       "large-v3-turbo-q5": {
         name: "Whisper Large v3 Turbo (Q5)",
         description:
-          "Máxima calidad en Apple Silicon (Metal) con gran velocidad y precisión.",
+          "Rápido y compacto en Apple Silicon. Buen equilibrio si tienes 8–16 GB de memoria.",
+      },
+      "large-v3-turbo-q8": {
+        name: "Whisper Large v3 Turbo (Q8)",
+        description:
+          "Versión de 8 bits casi sin pérdida: más nítido que Q5 manteniendo gran velocidad.",
+      },
+      "large-v3-q5": {
+        name: "Whisper Large v3 Completo (Q5)",
+        description:
+          "Modelo completo (32 capas vs. 4 en Turbo): mucho más preciso en Spanglish, acentos y nombres técnicos.",
+      },
+      "large-v3": {
+        name: "Whisper Large v3 Completo (Máxima precisión)",
+        description:
+          "Sin cuantizar para la máxima precisión posible. Recomendado en Apple Silicon con 16+ GB de memoria.",
       },
     } as Record<string, { name: string; description: string }>,
     languages: [
@@ -675,6 +713,11 @@ export const MESSAGES = {
     copied: "Copied",
     exportMarkdownTitle: "Export to Markdown file (.md)",
     deleteMeetingTitle: "Delete call",
+    deleteMeetingConfirmTitle: "Delete this call?",
+    deleteMeetingConfirmBody: (title: string) =>
+      `“${title}”, along with its notes, transcript, and action items, will be permanently deleted. This action cannot be undone.`,
+    deleteMeetingConfirmBtn: "Delete call",
+    deletingMeeting: "Deleting…",
     toggleTranscriptAria: "Toggle transcript panel",
     toggleTranscriptTitle: "Transcript and speakers (⌘\\)",
     transcriptCount: (n: number) => `Transcript (${n})`,
@@ -703,6 +746,7 @@ export const MESSAGES = {
       "Click «Enhance notes» in the bottom bar to combine your notes with the transcript.",
     recordCall: "Record call",
     stopRecording: "Stop recording",
+    stoppingRecording: "Finalizing…",
     pause: "Pause",
     resume: "Resume",
     muteMicTitle: "Mute only my microphone (⌘⇧M) — call audio keeps recording",
@@ -961,6 +1005,9 @@ export const MESSAGES = {
     defaultTranscriptionLangHelp:
       "You can override the language individually for any recording.",
     whisperModelsLabel: "Metal-accelerated Whisper models (100% offline)",
+    whisperRecommendedBadge: "Recommended",
+    whisperHardwareHint: (chip: string, ramGb: number, modelName: string) =>
+      `Best fit for your Mac (${chip} · ${ramGb} GB): ${modelName}`,
     modelReady: "Ready",
     download: "Download",
     aiEngineLabel: "AI engine (Action Items, Enhance notes & Ask)",
@@ -1037,6 +1084,19 @@ export const MESSAGES = {
       `Audio transcribed: ${segs} turns and ${spks} speakers detected.`,
     toastCited: (name: string) => `Added quote from ${name} to your notes.`,
     toastModelError: (e: string) => `Model download failed: ${e}`,
+    recWarnNoWhisperModel:
+      "No Whisper model downloaded yet. Download a model in Settings to transcribe automatically.",
+    recWarnVoiceprintRelaxed:
+      "“Only my voice” rejected 5 microphone turns (different mic or calibration) and was temporarily relaxed for this call so your voice isn't lost. Recalibrate in Settings → Audio.",
+    recWarnMicSilentTcc:
+      "Your microphone is sending pure silence. Check macOS System Settings → Privacy & Security → Microphone for BranFlow.",
+    recWarnWorkerStopped:
+      "The transcription worker stopped unexpectedly. Please stop and restart recording.",
+    recWarnMicStartError: (detail: string) => `Microphone: ${detail}`,
+    recWarnSystemAudioStartError: (detail: string) => `System audio: ${detail}`,
+    recWarnWhisperError: (detail: string) => `Transcription error: ${detail}`,
+    recWarnSaveSegmentError: (detail: string) =>
+      `Error saving transcript: ${detail}`,
     detectedCallTitle: (app: string, time: string) => `${app} call (${time})`,
     newMeetingDefaultTitle: "New call",
     otherCall: "Other call",
@@ -1078,9 +1138,9 @@ export const MESSAGES = {
           "Ultra-light and fast. Great for quick tests or low-memory setups.",
       },
       base: {
-        name: "Whisper Base (Recommended)",
+        name: "Whisper Base",
         description:
-          "Best balance between real-time speed and multilingual accuracy.",
+          "Lightweight and fast to get started on any Mac.",
       },
       small: {
         name: "Whisper Small",
@@ -1090,7 +1150,22 @@ export const MESSAGES = {
       "large-v3-turbo-q5": {
         name: "Whisper Large v3 Turbo (Q5)",
         description:
-          "Top quality on Apple Silicon (Metal) with fast real-time inference.",
+          "Fast and compact on Apple Silicon. Good balance for 8–16 GB Macs.",
+      },
+      "large-v3-turbo-q8": {
+        name: "Whisper Large v3 Turbo (Q8)",
+        description:
+          "Near-lossless 8-bit Turbo: noticeably sharper than Q5 while staying very fast.",
+      },
+      "large-v3-q5": {
+        name: "Whisper Large v3 Full (Q5)",
+        description:
+          "Full 32-layer model (vs. 4 in Turbo): much stronger on bilingual calls, accents, and technical terms.",
+      },
+      "large-v3": {
+        name: "Whisper Large v3 Full (Max accuracy)",
+        description:
+          "Unquantized full model for the highest local accuracy. Recommended on Apple Silicon with 16+ GB RAM.",
       },
     } as Record<string, { name: string; description: string }>,
     languages: [
@@ -1139,4 +1214,49 @@ export function useI18n() {
 
 export function normalizeLocale(value?: string | null): UiLocale {
   return value === "en" ? "en" : "es";
+}
+
+function translateSingleRecordingWarning(raw: string, t: Messages): string {
+  const trimmed = raw.trim();
+  if (trimmed === "warning:no_whisper_model") {
+    return t.recWarnNoWhisperModel;
+  }
+  if (trimmed === "warning:voiceprint_relaxed") {
+    return t.recWarnVoiceprintRelaxed;
+  }
+  if (trimmed === "warning:mic_silent_tcc") {
+    return t.recWarnMicSilentTcc;
+  }
+  if (trimmed === "warning:worker_stopped") {
+    return t.recWarnWorkerStopped;
+  }
+  if (trimmed.startsWith("warning:mic_start_error::")) {
+    return t.recWarnMicStartError(trimmed.slice("warning:mic_start_error::".length));
+  }
+  if (trimmed.startsWith("warning:system_audio_start_error::")) {
+    return t.recWarnSystemAudioStartError(
+      trimmed.slice("warning:system_audio_start_error::".length)
+    );
+  }
+  if (trimmed.startsWith("warning:whisper_error::")) {
+    return t.recWarnWhisperError(trimmed.slice("warning:whisper_error::".length));
+  }
+  if (trimmed.startsWith("warning:save_segment_error::")) {
+    return t.recWarnSaveSegmentError(
+      trimmed.slice("warning:save_segment_error::".length)
+    );
+  }
+  return trimmed;
+}
+
+export function formatRecordingWarning(
+  raw: string | null | undefined,
+  t: Messages
+): string | null {
+  if (!raw || !raw.trim()) return null;
+  return raw
+    .split(" · ")
+    .map((part) => translateSingleRecordingWarning(part, t))
+    .filter(Boolean)
+    .join(" · ");
 }

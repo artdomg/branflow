@@ -908,6 +908,9 @@ export const api = {
     return {
       platform: "macos",
       arch: "aarch64",
+      chipName: "Apple M3",
+      totalMemoryGb: 16,
+      recommendedModelId: "large-v3-q5",
       micPermission: "authorized",
       dbPath: "~/Library/Application Support/com.branflow.app/branflow.sqlite",
       modelsDir: "~/Library/Application Support/com.branflow.app/models",
@@ -934,13 +937,14 @@ export const api = {
       },
       {
         id: "base",
-        name: "Whisper Base (Recomendado)",
+        name: "Whisper Base",
         filename: "ggml-base.bin",
         sizeMb: 148,
-        description: "Equilibrio optimo en tiempo real para espanol e ingles.",
+        description: "Muy ligero y rápido para empezar en cualquier equipo.",
         downloadUrl: "",
         downloaded: true,
         localPath: "~/Library/Application Support/com.branflow.app/models/ggml-base.bin",
+        recommended: false,
       },
       {
         id: "small",
@@ -957,7 +961,38 @@ export const api = {
         name: "Whisper Large v3 Turbo (Q5)",
         filename: "ggml-large-v3-turbo-q5_0.bin",
         sizeMb: 574,
-        description: "Maxima calidad acelerada por Metal en Apple Silicon.",
+        description: "Rápido y compacto en Apple Silicon (Metal).",
+        downloadUrl: "",
+        downloaded: false,
+        localPath: null,
+      },
+      {
+        id: "large-v3-turbo-q8",
+        name: "Whisper Large v3 Turbo (Q8)",
+        filename: "ggml-large-v3-turbo-q8_0.bin",
+        sizeMb: 834,
+        description: "8 bits casi sin pérdida: más nítido que Q5 y muy veloz.",
+        downloadUrl: "",
+        downloaded: false,
+        localPath: null,
+      },
+      {
+        id: "large-v3-q5",
+        name: "Whisper Large v3 Completo (Q5)",
+        filename: "ggml-large-v3-q5_0.bin",
+        sizeMb: 1031,
+        description: "Modelo completo de 32 capas: superior en Spanglish y acentos.",
+        downloadUrl: "",
+        downloaded: false,
+        localPath: null,
+        recommended: true,
+      },
+      {
+        id: "large-v3",
+        name: "Whisper Large v3 Completo (F16)",
+        filename: "ggml-large-v3.bin",
+        sizeMb: 2952,
+        description: "Máxima precisión sin cuantizar para Apple Silicon (16+ GB RAM).",
         downloadUrl: "",
         downloaded: false,
         localPath: null,
@@ -1750,6 +1785,18 @@ export const api = {
     return listen<RecordingStatus>("recording:status-changed", (e) =>
       cb(e.payload)
     );
+  },
+
+  async onRecordingWarning(cb: (message: string) => void): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) return () => {};
+    return listen<string>("recording:warning", (e) => cb(e.payload));
+  },
+
+  async onRecordingStopping(
+    cb: (pendingChunks: number) => void
+  ): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) return () => {};
+    return listen<number>("recording:stopping", (e) => cb(e.payload));
   },
 
   async onVoiceprintProgress(

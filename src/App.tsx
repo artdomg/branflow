@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Download, Loader2, X } from "lucide-react";
+import { Download, Loader2, Trash2, X } from "lucide-react";
 import { api } from "./lib/api";
 import {
   checkForAppUpdate,
@@ -9,6 +9,7 @@ import {
 } from "./lib/updater";
 import { formatTimestampMs } from "./lib/format";
 import {
+  formatRecordingWarning,
   I18nProvider,
   MESSAGES,
   normalizeLocale,
@@ -59,7 +60,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   saveAudioWav: false,
   diarizationSensitivity: 0.78,
   voiceFilterEnabled: true,
-  voiceFilterStrictness: 0.76,
+  voiceFilterStrictness: 0.72,
   micProximityGate: 0.0,
   llmProvider: "local_builtin",
   llmBaseUrl: "http://localhost:11434/v1",
@@ -133,8 +134,14 @@ export function App() {
     useState<SettingsTab>("general");
   const [ticketModalItems, setTicketModalItems] = useState<ActionItem[]>([]);
   const [projectPickerOpen, setProjectPickerOpen] = useState(false);
+  const [deleteConfirmMeeting, setDeleteConfirmMeeting] = useState<{
+    id: string;
+    title: string;
+  } | null>(null);
+  const [isDeletingMeeting, setIsDeletingMeeting] = useState(false);
 
   const [isEnhancing, setIsEnhancing] = useState(false);
+  const [isStoppingRecording, setIsStoppingRecording] = useState(false);
   const [isImportingAudio, setIsImportingAudio] = useState(false);
   const [isCleaningTranscript, setIsCleaningTranscript] = useState(false);
   const [canUndoCleanup, setCanUndoCleanup] = useState(false);
@@ -165,11 +172,15 @@ export function App() {
   const saveTimerRef = useRef<number | null>(null);
   const pendingPatchRef = useRef<Record<string, string>>({});
   const selectedIdRef = useRef<string | null>(null);
+  const recordingStatusRef = useRef<RecordingStatus>(EMPTY_RECORDING);
+  const settingsRef = useRef<AppSettings>(DEFAULT_SETTINGS);
 
   const locale: UiLocale = normalizeLocale(settings.uiLanguage);
   const t = MESSAGES[locale];
   const localeRef = useRef<UiLocale>(locale);
   localeRef.current = locale;
+  recordingStatusRef.current = recordingStatus;
+  settingsRef.current = settings;
 
   useEffect(() => {
     selectedIdRef.current = selectedMeetingId;
@@ -418,147 +429,260 @@ export function App() {
     return () => window.clearTimeout(timer);
   }, [activeFolder, searchQuery, refreshMeetingsList]);
 
+  const refreshMeetingsListRef = useRef(refreshMeetingsList);
+  refreshMeetingsListRef.current = refreshMeetingsList;
+  const showToastRef = useRef(showToast);
+  showToastRef.current = showToast;
+  const handleCheckForUpdatesRef = useRef(handleCheckForUpdates);
+  handleCheckForUpdatesRef.current = handleCheckForUpdates;
+  const handleCreateMeetingRef = useRef<
+    (title?: string, platform?: string) => Promise<MeetingDetail | null>
+  >(async () => null);
+  const handleStopRecordingRef = useRef<() => Promise<void>>(async () => {});
+
   useEffect(() => {
-    let unlistenSeg: (() => void) | undefined;
-    let unlistenLevels: (() => void) | undefined;
-    let unlistenSpk: (() => void) | undefined;
-    let unlistenModel: (() => void) | undefined;
-    let unlistenCalEvents: (() => void) | undefined;
-    let unlistenCalStarted: (() => void) | undefined;
-    let unlistenTrayNew: (() => void) | undefined;
-    let unlistenTrayToggle: (() => void) | undefined;
-    let unlistenTrayUpdates: (() => void) | undefined;
-    let unlistenRecChanged: (() => void) | undefined;
-    let unlistenVoiceProg: (() => void) | undefined;
+    let disposed = false;
+    const unlisteners: Array<() => void> = [];
 
-    (async () => {
-      unlistenSeg = await api.onTranscriptSegment((seg: TranscriptSegment) => {
-        setDetail((prev) => {
-          if (!prev || prev.meeting.id !== seg.meetingId) return prev;
-          if (prev.segments.some((s) => s.id === seg.id)) return prev;
-          const nextTalkSecs = Math.max(0.3, (seg.endMs - seg.startMs) / 1000);
-          const updatedSpeakers = prev.speakers.map((s) =>
-            s.id === seg.speakerId
-              ? {
-                  ...s,
-                  totalTalkSecs: s.totalTalkSecs + nextTalkSecs,
-                  segmentCount: s.segmentCount + 1,
-                }
-              : s
-          );
-          return {
-            ...prev,
-            speakers: updatedSpeakers,
-            segments: [...prev.segments, seg],
-          };
-        });
-        refreshMeetingsList();
-      });
-
-      unlistenLevels = await api.onAudioLevels((ev: AudioLevelsEvent) => {
-        setAudioLevels(ev);
-      });
-
-      unlistenSpk = await api.onSpeakersUpdated((meetingId: string) => {
-        if (selectedIdRef.current === meetingId) {
-          api.getMeetingDetail(meetingId).then(setDetail).catch(() => {});
-        }
-      });
-
-      unlistenModel = await api.onModelDownloadProgress(
-        (p: ModelDownloadProgress) => {
-          setDownloadProgress((prev) => ({ ...prev, [p.modelId]: p }));
-          if (p.done) {
-            api.listWhisperModels().then(setModels).catch(() => {});
-            api.getSystemDiagnostics().then(setDiagnostics).catch(() => {});
-            showToast(MESSAGES[localeRef.current].toastModelReady);
-          }
-        }
-      );
-
-      unlistenCalEvents = await api.onCalendarEventsUpdated((events) => {
-        const now = Math.floor(Date.now() / 1000);
-        setUpcomingEvents(
-          events.filter((e) => !e.isAllDay && e.endEpoch > now)
-        );
-        api.getCalendarStatus().then(setCalendarStatus).catch(() => {});
-      });
-
-      unlistenCalStarted = await api.onCalendarMeetingStarted(
-        async ({ meetingId, recordingStatus: rec }) => {
-          setRecordingStatus(rec);
-          setDrawerOpen(true);
-          try {
-            const loaded = await api.getMeetingDetail(meetingId);
-            setDetail(loaded);
-            setSelectedMeetingId(meetingId);
-            setViewMode("raw");
-            await refreshMeetingsList();
-            showToast(
-              MESSAGES[localeRef.current].toastCalendarStarted(
-                loaded.meeting.title
-              )
-            );
-          } catch {
-            // Ignore transient load error
-          }
-        }
-      );
-
-      unlistenTrayNew = await api.onTrayNewNote(() => {
-        void handleCreateMeeting();
-      });
-
-      unlistenTrayToggle = await api.onTrayToggleRecord(async () => {
-        const st = await api.getRecordingStatus();
-        if (st.isRecording) {
-          await handleStopRecording();
-        } else if (selectedIdRef.current) {
-          const started = await api.startRecording(selectedIdRef.current, 0);
-          setRecordingStatus(started);
-          setDrawerOpen(true);
-          await refreshMeetingsList();
+    const bind = async (register: () => Promise<() => void>) => {
+      try {
+        const unlisten = await register();
+        if (disposed) {
+          unlisten();
         } else {
-          const created = await handleCreateMeeting();
-          if (created) {
-            const started = await api.startRecording(created.meeting.id, 0);
-            setRecordingStatus(started);
-            setDrawerOpen(true);
-            await refreshMeetingsList();
-          }
+          unlisteners.push(unlisten);
         }
-      });
-      unlistenTrayUpdates = await api.onTrayCheckUpdates(() => {
-        setSettingsInitialTab("general");
-        setSettingsOpen(true);
-        void handleCheckForUpdates(false);
-      });
-      unlistenRecChanged = await api.onRecordingStatusChanged((st) => {
-        setRecordingStatus(st);
-      });
+      } catch {
+        // Ignore listener registration errors in non-Tauri environments
+      }
+    };
 
-      unlistenVoiceProg = await api.onVoiceprintProgress((p) => {
-        setVoiceprintProgress(p.done ? null : p);
-      });
+    void (async () => {
+      await Promise.all([
+        bind(() =>
+          api.onTranscriptSegment((seg: TranscriptSegment) => {
+            setDetail((prev) => {
+              if (!prev || prev.meeting.id !== seg.meetingId) return prev;
+              if (prev.segments.some((s) => s.id === seg.id)) return prev;
+              const nextTalkSecs = Math.max(
+                0.3,
+                (seg.endMs - seg.startMs) / 1000
+              );
+              const hasSpeaker = prev.speakers.some(
+                (s) => s.id === seg.speakerId
+              );
+              const updatedSpeakers = hasSpeaker
+                ? prev.speakers.map((s) =>
+                    s.id === seg.speakerId
+                      ? {
+                          ...s,
+                          totalTalkSecs: s.totalTalkSecs + nextTalkSecs,
+                          segmentCount: s.segmentCount + 1,
+                        }
+                      : s
+                  )
+                : [
+                    ...prev.speakers,
+                    {
+                      id: seg.speakerId,
+                      meetingId: seg.meetingId,
+                      label: seg.speakerLabel,
+                      isLocalUser: seg.isLocalUser,
+                      color: seg.speakerColor,
+                      avgPitchHz: 0,
+                      totalTalkSecs: nextTalkSecs,
+                      segmentCount: 1,
+                    },
+                  ];
+              const last = prev.segments[prev.segments.length - 1];
+              const nextSegments =
+                !last || seg.startMs >= last.startMs
+                  ? [...prev.segments, seg]
+                  : [...prev.segments, seg].sort(
+                      (a, b) => a.startMs - b.startMs
+                    );
+              return {
+                ...prev,
+                speakers: updatedSpeakers,
+                segments: nextSegments,
+              };
+            });
+            void refreshMeetingsListRef.current();
+          })
+        ),
+
+        bind(() =>
+          api.onAudioLevels((ev: AudioLevelsEvent) => {
+            setAudioLevels(ev);
+          })
+        ),
+
+        bind(() =>
+          api.onSpeakersUpdated((meetingId: string) => {
+            if (selectedIdRef.current !== meetingId) return;
+            api
+              .getMeetingDetail(meetingId)
+              .then((fresh) => {
+                if (selectedIdRef.current !== meetingId) return;
+                setDetail((prev) => {
+                  if (!prev || prev.meeting.id !== meetingId) return fresh;
+                  // Merge speakers & segments without overwriting unsaved edits or newer live segments
+                  const segMap = new Map<string, TranscriptSegment>();
+                  for (const s of fresh.segments) segMap.set(s.id, s);
+                  for (const s of prev.segments) {
+                    if (!segMap.has(s.id)) segMap.set(s.id, s);
+                  }
+                  const mergedSegs = Array.from(segMap.values()).sort(
+                    (a, b) => a.startMs - b.startMs
+                  );
+                  const pending = pendingPatchRef.current;
+                  return {
+                    ...fresh,
+                    meeting: {
+                      ...fresh.meeting,
+                      ...pending,
+                    },
+                    segments: mergedSegs,
+                  };
+                });
+              })
+              .catch(() => {});
+          })
+        ),
+
+        bind(() =>
+          api.onModelDownloadProgress((p: ModelDownloadProgress) => {
+            setDownloadProgress((prev) => ({ ...prev, [p.modelId]: p }));
+            if (p.done) {
+              api.listWhisperModels().then(setModels).catch(() => {});
+              api.getSystemDiagnostics().then(setDiagnostics).catch(() => {});
+              showToastRef.current(MESSAGES[localeRef.current].toastModelReady);
+            }
+          })
+        ),
+
+        bind(() =>
+          api.onCalendarEventsUpdated((events) => {
+            const now = Math.floor(Date.now() / 1000);
+            setUpcomingEvents(
+              events.filter((e) => !e.isAllDay && e.endEpoch > now)
+            );
+            api.getCalendarStatus().then(setCalendarStatus).catch(() => {});
+          })
+        ),
+
+        bind(() =>
+          api.onCalendarMeetingStarted(
+            async ({ meetingId, recordingStatus: rec }) => {
+              setRecordingStatus(rec);
+              setDrawerOpen(true);
+              try {
+                const loaded = await api.getMeetingDetail(meetingId);
+                setDetail(loaded);
+                setSelectedMeetingId(meetingId);
+                setViewMode("raw");
+                await refreshMeetingsListRef.current();
+                showToastRef.current(
+                  MESSAGES[localeRef.current].toastCalendarStarted(
+                    loaded.meeting.title
+                  )
+                );
+              } catch {
+                // Ignore transient load error
+              }
+            }
+          )
+        ),
+
+        bind(() =>
+          api.onTrayNewNote(() => {
+            void handleCreateMeetingRef.current();
+          })
+        ),
+
+        bind(() =>
+          api.onTrayToggleRecord(async () => {
+            const st = await api.getRecordingStatus();
+            if (st.isRecording) {
+              await handleStopRecordingRef.current();
+            } else if (selectedIdRef.current) {
+              const started = await api.startRecording(
+                selectedIdRef.current,
+                0
+              );
+              setRecordingStatus(started);
+              setDrawerOpen(true);
+              await refreshMeetingsListRef.current();
+            } else {
+              const created = await handleCreateMeetingRef.current();
+              if (created) {
+                const started = await api.startRecording(created.meeting.id, 0);
+                setRecordingStatus(started);
+                setDrawerOpen(true);
+                await refreshMeetingsListRef.current();
+              }
+            }
+          })
+        ),
+
+        bind(() =>
+          api.onTrayCheckUpdates(() => {
+            setSettingsInitialTab("general");
+            setSettingsOpen(true);
+            void handleCheckForUpdatesRef.current(false);
+          })
+        ),
+
+        bind(() =>
+          api.onRecordingStatusChanged((st) => {
+            setRecordingStatus(st);
+          })
+        ),
+
+        bind(() =>
+          api.onRecordingWarning((msg) => {
+            setRecordingStatus((prev) =>
+              prev.isRecording ? { ...prev, warning: msg } : prev
+            );
+            const localized = formatRecordingWarning(
+              msg,
+              MESSAGES[localeRef.current]
+            );
+            if (localized) {
+              showToastRef.current(localized);
+            }
+          })
+        ),
+
+        bind(() =>
+          api.onRecordingStopping(() => {
+            setIsStoppingRecording(true);
+          })
+        ),
+
+        bind(() =>
+          api.onVoiceprintProgress((p) => {
+            setVoiceprintProgress(p.done ? null : p);
+          })
+        ),
+      ]);
     })();
 
     return () => {
-      unlistenSeg?.();
-      unlistenLevels?.();
-      unlistenSpk?.();
-      unlistenModel?.();
-      unlistenCalEvents?.();
-      unlistenCalStarted?.();
-      unlistenTrayNew?.();
-      unlistenTrayToggle?.();
-      unlistenTrayUpdates?.();
-      unlistenRecChanged?.();
-      unlistenVoiceProg?.();
+      disposed = true;
+      for (const unlisten of unlisteners) {
+        unlisten();
+      }
     };
-  }, [refreshMeetingsList, showToast]);
+  }, []);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && deleteConfirmMeeting && !isDeletingMeeting) {
+        e.preventDefault();
+        setDeleteConfirmMeeting(null);
+        return;
+      }
       if (!(e.metaKey || e.ctrlKey)) return;
       if (e.key.toLowerCase() === "k") {
         e.preventDefault();
@@ -621,7 +745,8 @@ export function App() {
       const st = await api.startRecording(created.meeting.id, 0);
       setRecordingStatus(st);
       setDrawerOpen(true);
-      if (st.warning) showToast(st.warning);
+      const warn = formatRecordingWarning(st.warning, MESSAGES[localeRef.current]);
+      if (warn) showToast(warn);
     } catch (err) {
       showToast(String(err));
     }
@@ -689,11 +814,21 @@ export function App() {
     }
   };
 
-  const handleDeleteMeeting = async () => {
+  const handleRequestDeleteMeeting = () => {
     if (!detail) return;
-    const idToDelete = detail.meeting.id;
+    setDeleteConfirmMeeting({
+      id: detail.meeting.id,
+      title: detail.meeting.title.trim() || t.untitled,
+    });
+  };
+
+  const handleConfirmDeleteMeeting = async () => {
+    if (!deleteConfirmMeeting || isDeletingMeeting) return;
+    const idToDelete = deleteConfirmMeeting.id;
+    setIsDeletingMeeting(true);
     try {
       await api.deleteMeeting(idToDelete);
+      setDeleteConfirmMeeting(null);
       const list = await refreshMeetingsList();
       if (list.length > 0) {
         await loadMeeting(list[0].id);
@@ -703,6 +838,8 @@ export function App() {
       }
     } catch (err) {
       showToast(t.toastDeleteError(String(err)));
+    } finally {
+      setIsDeletingMeeting(false);
     }
   };
 
@@ -723,7 +860,8 @@ export function App() {
       const st = await api.startRecording(detail.meeting.id, 0);
       setRecordingStatus(st);
       setDrawerOpen(true);
-      if (st.warning) showToast(st.warning);
+      const warn = formatRecordingWarning(st.warning, MESSAGES[localeRef.current]);
+      if (warn) showToast(warn);
       refreshMeetingsList();
     } catch (err) {
       showToast(String(err));
@@ -762,25 +900,37 @@ export function App() {
   };
 
   const handleStopRecording = async () => {
+    const stoppedMeetingId =
+      recordingStatusRef.current.meetingId ?? selectedIdRef.current;
+    setIsStoppingRecording(true);
     try {
       const st = await api.stopRecording();
       setRecordingStatus(st);
       setAudioLevels(null);
-      if (selectedMeetingId) {
-        const refreshed = await api.getMeetingDetail(selectedMeetingId);
-        setDetail(refreshed);
-        if (refreshed.segments.length > 0) {
-          setShowPostRecordingBanner(true);
+      if (stoppedMeetingId) {
+        const refreshed = await api.getMeetingDetail(stoppedMeetingId);
+        if (selectedIdRef.current === stoppedMeetingId) {
+          setDetail(refreshed);
+          if (refreshed.segments.length > 0) {
+            setShowPostRecordingBanner(true);
+          }
         }
-        if (settings.autoCleanupTranscript && refreshed.segments.length > 0) {
+        if (
+          settingsRef.current.autoCleanupTranscript &&
+          refreshed.segments.length > 0
+        ) {
           void handleCleanupTranscript(refreshed.meeting.id);
         }
       }
-      await refreshMeetingsList();
+      await refreshMeetingsListRef.current();
     } catch (err) {
       showToast(String(err));
+    } finally {
+      setIsStoppingRecording(false);
     }
   };
+  handleCreateMeetingRef.current = handleCreateMeeting;
+  handleStopRecordingRef.current = handleStopRecording;
 
   const handleEnhanceNotes = async (templateId: string) => {
     if (!detail) return;
@@ -1416,6 +1566,7 @@ export function App() {
           aiCliProviders={aiCliProviders}
           recordingStatus={recordingStatus}
           audioLevels={audioLevels}
+          isStoppingRecording={isStoppingRecording}
           isEnhancing={isEnhancing}
           isCleaningTranscript={isCleaningTranscript}
           canUndoCleanup={canUndoCleanup}
@@ -1429,7 +1580,7 @@ export function App() {
           onChangeAiEngine={(eng) => void handleChangeAiEngine(eng)}
           onUpdateField={handleUpdateField}
           onOpenProjectPicker={() => setProjectPickerOpen(true)}
-          onDeleteMeeting={handleDeleteMeeting}
+          onDeleteMeeting={handleRequestDeleteMeeting}
           onStartRecording={handleStartRecording}
           onTogglePause={handleTogglePause}
           onToggleMicMute={() => void handleToggleMicMute()}
@@ -1617,6 +1768,66 @@ export function App() {
               )}
             </div>
           )}
+
+        {/* Delete Meeting Confirmation Dialog */}
+        {deleteConfirmMeeting && (
+          <div
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="delete-meeting-dialog-title"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-[2px]"
+            onClick={(e) => {
+              if (e.target === e.currentTarget && !isDeletingMeeting) {
+                setDeleteConfirmMeeting(null);
+              }
+            }}
+          >
+            <div className="w-full max-w-[420px] overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--bg-surface)] p-5 shadow-2xl">
+              <div className="flex items-start gap-3">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--recording-soft)] text-[var(--recording)]">
+                  <Trash2 className="h-4 w-4" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <h2
+                    id="delete-meeting-dialog-title"
+                    className="text-scale-heading font-semibold text-[var(--text-primary)]"
+                  >
+                    {t.deleteMeetingConfirmTitle}
+                  </h2>
+                  <p className="mt-1.5 text-scale-sm leading-relaxed text-[var(--text-secondary)]">
+                    {t.deleteMeetingConfirmBody(deleteConfirmMeeting.title)}
+                  </p>
+                </div>
+              </div>
+
+              <div className="mt-5 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={isDeletingMeeting}
+                  onClick={() => setDeleteConfirmMeeting(null)}
+                  className="cn-transition rounded-lg border border-[var(--border)] bg-[var(--bg-canvas)] px-3.5 py-2 text-scale-sm font-medium text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] disabled:opacity-50 cursor-pointer"
+                >
+                  {t.cancel}
+                </button>
+                <button
+                  type="button"
+                  disabled={isDeletingMeeting}
+                  onClick={() => void handleConfirmDeleteMeeting()}
+                  className="cn-transition inline-flex items-center gap-1.5 rounded-lg bg-[var(--recording)] px-3.5 py-2 text-scale-sm font-medium text-white hover:opacity-90 disabled:opacity-60 cursor-pointer"
+                >
+                  {isDeletingMeeting && (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  )}
+                  <span>
+                    {isDeletingMeeting
+                      ? t.deletingMeeting
+                      : t.deleteMeetingConfirmBtn}
+                  </span>
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Toast Notification */}
         {toast && (
