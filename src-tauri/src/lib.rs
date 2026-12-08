@@ -1288,12 +1288,13 @@ pub fn run() {
                 tray::show_main_window(app_handle);
             }
             RunEvent::ExitRequested { .. } | RunEvent::Exit => {
-                // Ensure Cmd+Q or Dock Quit cleanly flushes buffered utterances & queued Whisper jobs
+                // Ensure Cmd+Q or Dock Quit cleanly flushes buffered utterances & releases Metal resources
                 let state = app_handle.state::<AppState>();
                 if state.recorder.status().is_recording {
                     log::info!("Flushing active recording before exit...");
                     let _ = state.recorder.stop(&state.db);
                 }
+                state.whisper.unload();
             }
             _ => {}
         });

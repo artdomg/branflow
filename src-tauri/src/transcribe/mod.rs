@@ -436,9 +436,21 @@ pub struct WhisperEngine {
 
 impl WhisperEngine {
     pub fn new() -> Self {
+        whisper_rs::install_logging_hooks();
         Self {
             loaded: Mutex::new(None),
             vad: Mutex::new(None),
+        }
+    }
+
+    /// Explicitly drops loaded Whisper and Silero VAD contexts (freeing Metal residency sets
+    /// cleanly before process exit so ggml-metal doesn't abort during C++ static teardown).
+    pub fn unload(&self) {
+        if let Ok(mut guard) = self.loaded.lock() {
+            guard.take();
+        }
+        if let Ok(mut guard) = self.vad.lock() {
+            guard.take();
         }
     }
 

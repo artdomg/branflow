@@ -173,6 +173,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                     if state.recorder.status().is_recording {
                         let _ = state.recorder.stop(&state.db);
                     }
+                    state.whisper.unload();
                     app.exit(0);
                 }
                 _ => {}
