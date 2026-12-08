@@ -770,6 +770,59 @@ pub fn clean_whisper_output(raw: &str) -> String {
     normalized
 }
 
+/// Strips duplicate leading words from `next_text` that already appeared at the end of `prev_text`
+/// when two consecutive speech chunks overlapped (e.g. 400ms overlap at a 24s hard split).
+pub fn deduplicate_overlap_prefix(prev_text: &str, next_text: &str) -> String {
+    let normalize_word = |w: &str| -> String {
+        w.trim_matches(|c: char| !c.is_alphanumeric())
+            .to_lowercase()
+    };
+
+    let prev_words: Vec<String> = prev_text
+        .split_whitespace()
+        .map(&normalize_word)
+        .filter(|w| !w.is_empty())
+        .collect();
+    let next_raw: Vec<&str> = next_text.split_whitespace().collect();
+    let next_norm: Vec<String> = next_raw.iter().map(|w| normalize_word(w)).collect();
+
+    if prev_words.is_empty() || next_raw.is_empty() {
+        return next_text.trim().to_string();
+    }
+
+    let max_k = prev_words.len().min(next_raw.len()).min(6);
+    let mut matched_k = 0usize;
+    for k in (1..=max_k).rev() {
+        let prev_suffix = &prev_words[prev_words.len() - k..];
+        let next_prefix = &next_norm[..k];
+        if next_prefix.iter().all(|w| !w.is_empty()) && prev_suffix == next_prefix {
+            matched_k = k;
+            break;
+        }
+    }
+
+    if matched_k == 0 {
+        return next_text.trim().to_string();
+    }
+
+    let remaining = next_raw[matched_k..].join(" ");
+    let trimmed = remaining
+        .trim_start_matches(|c: char| matches!(c, ',' | ';' | ':' | '.' | '-' | '—' | ' '))
+        .trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+
+    // Capitalize first letter if stripping left a lowercase sentence continuation
+    let mut chars = trimmed.chars();
+    match chars.next() {
+        Some(first) if first.is_lowercase() => {
+            format!("{}{}", first.to_uppercase(), chars.as_str())
+        }
+        _ => trimmed.to_string(),
+    }
+}
+
 fn is_repetitive_hallucination(text: &str) -> bool {
     let words: Vec<String> = text
         .split_whitespace()
@@ -902,5 +955,31 @@ mod tests {
         assert_eq!(recommend_whisper_model(true, 8), "large-v3-turbo-q5");
         assert_eq!(recommend_whisper_model(false, 16), "small");
         assert_eq!(recommend_whisper_model(false, 8), "base");
+    }
+
+    #[test]
+    fn deduplicates_overlapping_boundary_words_cleanly() {
+        assert_eq!(
+            deduplicate_overlap_prefix(
+                "Entonces revisamos el deploy mañana",
+                "el deploy mañana a las diez en punto."
+            ),
+            "A las diez en punto."
+        );
+        assert_eq!(
+            deduplicate_overlap_prefix(
+                "We should ship the fix today.",
+                "Today, we also update the docs."
+            ),
+            "We also update the docs."
+        );
+        assert_eq!(
+            deduplicate_overlap_prefix("Perfecto gracias", "Perfecto, gracias."),
+            ""
+        );
+        assert_eq!(
+            deduplicate_overlap_prefix("Primera frase completa.", "Segunda frase distinta."),
+            "Segunda frase distinta."
+        );
     }
 }

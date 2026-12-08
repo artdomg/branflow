@@ -9,6 +9,7 @@ import {
 } from "./lib/updater";
 import { formatTimestampMs } from "./lib/format";
 import {
+  formatRecordingWarning,
   I18nProvider,
   MESSAGES,
   normalizeLocale,
@@ -643,7 +644,13 @@ export function App() {
             setRecordingStatus((prev) =>
               prev.isRecording ? { ...prev, warning: msg } : prev
             );
-            showToastRef.current(msg);
+            const localized = formatRecordingWarning(
+              msg,
+              MESSAGES[localeRef.current]
+            );
+            if (localized) {
+              showToastRef.current(localized);
+            }
           })
         ),
 
@@ -738,7 +745,8 @@ export function App() {
       const st = await api.startRecording(created.meeting.id, 0);
       setRecordingStatus(st);
       setDrawerOpen(true);
-      if (st.warning) showToast(st.warning);
+      const warn = formatRecordingWarning(st.warning, MESSAGES[localeRef.current]);
+      if (warn) showToast(warn);
     } catch (err) {
       showToast(String(err));
     }
@@ -852,7 +860,8 @@ export function App() {
       const st = await api.startRecording(detail.meeting.id, 0);
       setRecordingStatus(st);
       setDrawerOpen(true);
-      if (st.warning) showToast(st.warning);
+      const warn = formatRecordingWarning(st.warning, MESSAGES[localeRef.current]);
+      if (warn) showToast(warn);
       refreshMeetingsList();
     } catch (err) {
       showToast(String(err));

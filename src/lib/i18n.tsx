@@ -494,6 +494,20 @@ export const MESSAGES = {
       `Audio transcrito: ${segs} intervenciones y ${spks} voces detectadas.`,
     toastCited: (name: string) => `Cita de ${name} agregada a tus notas.`,
     toastModelError: (e: string) => `Error descargando modelo: ${e}`,
+    recWarnNoWhisperModel:
+      "No hay ningún modelo Whisper descargado todavía. Descarga un modelo en Ajustes para transcribir automáticamente.",
+    recWarnVoiceprintRelaxed:
+      "«Solo mi voz» rechazó 5 intervenciones del micrófono (micrófono distinto o calibración) y se desactivó temporalmente en esta llamada para no perder tu voz. Recalibra en Ajustes → Audio.",
+    recWarnMicSilentTcc:
+      "Tu micrófono solo envía silencio. Revisa Ajustes del Sistema → Privacidad y seguridad → Micrófono para BranFlow.",
+    recWarnWorkerStopped:
+      "El proceso de transcripción se detuvo inesperadamente. Detén y reinicia la grabación.",
+    recWarnMicStartError: (detail: string) => `Micrófono: ${detail}`,
+    recWarnSystemAudioStartError: (detail: string) =>
+      `Audio del sistema: ${detail}`,
+    recWarnWhisperError: (detail: string) => `Error al transcribir: ${detail}`,
+    recWarnSaveSegmentError: (detail: string) =>
+      `Error al guardar la transcripción: ${detail}`,
     detectedCallTitle: (app: string, time: string) =>
       `Llamada en ${app} (${time})`,
     newMeetingDefaultTitle: "Nueva llamada",
@@ -1070,6 +1084,19 @@ export const MESSAGES = {
       `Audio transcribed: ${segs} turns and ${spks} speakers detected.`,
     toastCited: (name: string) => `Added quote from ${name} to your notes.`,
     toastModelError: (e: string) => `Model download failed: ${e}`,
+    recWarnNoWhisperModel:
+      "No Whisper model downloaded yet. Download a model in Settings to transcribe automatically.",
+    recWarnVoiceprintRelaxed:
+      "“Only my voice” rejected 5 microphone turns (different mic or calibration) and was temporarily relaxed for this call so your voice isn't lost. Recalibrate in Settings → Audio.",
+    recWarnMicSilentTcc:
+      "Your microphone is sending pure silence. Check macOS System Settings → Privacy & Security → Microphone for BranFlow.",
+    recWarnWorkerStopped:
+      "The transcription worker stopped unexpectedly. Please stop and restart recording.",
+    recWarnMicStartError: (detail: string) => `Microphone: ${detail}`,
+    recWarnSystemAudioStartError: (detail: string) => `System audio: ${detail}`,
+    recWarnWhisperError: (detail: string) => `Transcription error: ${detail}`,
+    recWarnSaveSegmentError: (detail: string) =>
+      `Error saving transcript: ${detail}`,
     detectedCallTitle: (app: string, time: string) => `${app} call (${time})`,
     newMeetingDefaultTitle: "New call",
     otherCall: "Other call",
@@ -1187,4 +1214,49 @@ export function useI18n() {
 
 export function normalizeLocale(value?: string | null): UiLocale {
   return value === "en" ? "en" : "es";
+}
+
+function translateSingleRecordingWarning(raw: string, t: Messages): string {
+  const trimmed = raw.trim();
+  if (trimmed === "warning:no_whisper_model") {
+    return t.recWarnNoWhisperModel;
+  }
+  if (trimmed === "warning:voiceprint_relaxed") {
+    return t.recWarnVoiceprintRelaxed;
+  }
+  if (trimmed === "warning:mic_silent_tcc") {
+    return t.recWarnMicSilentTcc;
+  }
+  if (trimmed === "warning:worker_stopped") {
+    return t.recWarnWorkerStopped;
+  }
+  if (trimmed.startsWith("warning:mic_start_error::")) {
+    return t.recWarnMicStartError(trimmed.slice("warning:mic_start_error::".length));
+  }
+  if (trimmed.startsWith("warning:system_audio_start_error::")) {
+    return t.recWarnSystemAudioStartError(
+      trimmed.slice("warning:system_audio_start_error::".length)
+    );
+  }
+  if (trimmed.startsWith("warning:whisper_error::")) {
+    return t.recWarnWhisperError(trimmed.slice("warning:whisper_error::".length));
+  }
+  if (trimmed.startsWith("warning:save_segment_error::")) {
+    return t.recWarnSaveSegmentError(
+      trimmed.slice("warning:save_segment_error::".length)
+    );
+  }
+  return trimmed;
+}
+
+export function formatRecordingWarning(
+  raw: string | null | undefined,
+  t: Messages
+): string | null {
+  if (!raw || !raw.trim()) return null;
+  return raw
+    .split(" · ")
+    .map((part) => translateSingleRecordingWarning(part, t))
+    .filter(Boolean)
+    .join(" · ");
 }

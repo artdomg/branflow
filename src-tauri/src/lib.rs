@@ -38,9 +38,9 @@ use crate::models::{
 };
 use crate::recording::RecordingManager;
 use crate::transcribe::{
-    available_models, build_whisper_prompt, cleanup, download_whisper_model,
-    ensure_silero_vad_model, resolve_active_model_path, resolve_silero_vad_path,
-    SharedWhisperEngine, WhisperEngine,
+    available_models, build_whisper_prompt, cleanup, deduplicate_overlap_prefix,
+    download_whisper_model, ensure_silero_vad_model, resolve_active_model_path,
+    resolve_silero_vad_path, SharedWhisperEngine, WhisperEngine,
 };
 
 pub struct AppState {
@@ -412,6 +412,8 @@ async fn import_and_transcribe_audio(
 
         let mut diarizer = OnlineDiarizer::new(existing_remote, settings.diarization_sensitivity);
         let mut recent_tail = String::new();
+        let mut prev_end_ms: i64 = 0;
+        let mut prev_text = String::new();
         let meeting_title = detail.meeting.title.clone();
         let custom_vocab = settings.custom_vocabulary.clone();
 
@@ -463,13 +465,28 @@ async fn import_and_transcribe_audio(
                 Some(prompt.as_str())
             };
 
-            if let Ok(Some((text, confidence))) = whisper.transcribe_chunk(
+            if let Ok(Some((raw_text, confidence))) = whisper.transcribe_chunk(
                 &model_path,
                 vad_path.as_deref(),
                 &chunk.samples,
                 &effective_language,
                 prompt_opt,
             ) {
+                let (effective_start_ms, text) = if prev_end_ms > 0 && chunk.start_ms < prev_end_ms
+                {
+                    (prev_end_ms, deduplicate_overlap_prefix(&prev_text, &raw_text))
+                } else {
+                    (chunk.start_ms, raw_text)
+                };
+                let effective_end_ms = chunk.end_ms.max(effective_start_ms + 300);
+                if text.is_empty() {
+                    prev_end_ms = prev_end_ms.max(effective_end_ms);
+                    continue;
+                }
+
+                prev_end_ms = prev_end_ms.max(effective_end_ms);
+                prev_text = text.clone();
+
                 if confidence >= 0.62 {
                     if !recent_tail.is_empty() {
                         recent_tail.push(' ');
@@ -485,8 +502,8 @@ async fn import_and_transcribe_audio(
                     &mid,
                     &speaker_id,
                     "system",
-                    chunk.start_ms,
-                    chunk.end_ms,
+                    effective_start_ms,
+                    effective_end_ms,
                     &text,
                     confidence,
                 )?;

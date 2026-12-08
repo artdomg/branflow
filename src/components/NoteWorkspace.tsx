@@ -40,7 +40,7 @@ import {
   languageShortLabel,
 } from "../lib/format";
 import { isTauriRuntime } from "../lib/api";
-import { useI18n } from "../lib/i18n";
+import { formatRecordingWarning, useI18n } from "../lib/i18n";
 import { MarkdownView } from "./MarkdownView";
 import { ActionItemsView } from "./ActionItemsView";
 
@@ -648,7 +648,9 @@ export const NoteWorkspace: React.FC<NoteWorkspaceProps> = ({
 
           {isRecordingThis && recordingStatus.warning && (
             <div className="mt-4 flex items-center justify-between gap-3 rounded-lg border border-[var(--border)] bg-[var(--bg-sidebar)] px-3.5 py-2.5 text-scale-sm text-[var(--text-secondary)]">
-              <span>{recordingStatus.warning}</span>
+              <span>
+                {formatRecordingWarning(recordingStatus.warning, t)}
+              </span>
               <button
                 type="button"
                 onClick={onOpenSettings}

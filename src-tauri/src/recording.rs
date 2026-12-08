@@ -23,7 +23,8 @@ use crate::models::{
     VoiceprintEnrollProgress,
 };
 use crate::transcribe::{
-    build_whisper_prompt, resolve_active_model_path, resolve_silero_vad_path, SharedWhisperEngine,
+    build_whisper_prompt, deduplicate_overlap_prefix, resolve_active_model_path,
+    resolve_silero_vad_path, SharedWhisperEngine,
 };
 
 struct WorkerJob {
@@ -127,7 +128,6 @@ impl RecordingManager {
         // Stop any previous session cleanly
         let _ = self.stop(&db);
 
-        let is_en = settings.ui_language.eq_ignore_ascii_case("en");
         let (packet_tx, packet_rx): (Sender<AudioPacket>, Receiver<AudioPacket>) = mpsc::channel();
         let mut warnings: Vec<String> = Vec::new();
 
@@ -142,11 +142,7 @@ impl RecordingManager {
                 Ok(cap) => Some(cap),
                 Err(e) => {
                     log::warn!("No se pudo iniciar MicCapture: {}", e);
-                    warnings.push(if is_en {
-                        format!("Microphone: {}", e)
-                    } else {
-                        format!("Micrófono: {}", e)
-                    });
+                    warnings.push(format!("warning:mic_start_error::{}", e));
                     None
                 }
             }
@@ -160,11 +156,7 @@ impl RecordingManager {
                 Ok(tap) => Some(tap),
                 Err(e) => {
                     log::warn!("No se pudo iniciar SystemAudioTap: {}", e);
-                    warnings.push(if is_en {
-                        format!("System audio: {}", e)
-                    } else {
-                        format!("Audio del sistema: {}", e)
-                    });
+                    warnings.push(format!("warning:system_audio_start_error::{}", e));
                     None
                 }
             }
@@ -182,13 +174,7 @@ impl RecordingManager {
         let initial_model_path = resolve_active_model_path(&models_dir, &settings);
         let whisper_ready = initial_model_path.is_some();
         if !whisper_ready {
-            warnings.push(if is_en {
-                "No Whisper model downloaded yet. Download a model in Settings to transcribe automatically."
-                    .to_string()
-            } else {
-                "No hay ningún modelo Whisper descargado todavía. Descarga un modelo en Ajustes para transcribir automáticamente."
-                    .to_string()
-            });
+            warnings.push("warning:no_whisper_model".to_string());
         }
 
         // Optional local WAV recording
@@ -304,6 +290,10 @@ impl RecordingManager {
             let mut diarizer = OnlineDiarizer::new(existing_remote, worker_sensitivity);
             let mut sys_recent_tail = initial_sys_tail;
             let mut mic_recent_tail = initial_mic_tail;
+            let mut prev_sys_end_ms: i64 = 0;
+            let mut prev_sys_text = String::new();
+            let mut prev_mic_end_ms: i64 = 0;
+            let mut prev_mic_text = String::new();
             let mut model_path = initial_model_path;
             let mut voiceprint_bypassed = false;
             let mut consecutive_vp_rejects: u32 = 0;
@@ -354,15 +344,9 @@ impl RecordingManager {
                                 // Relax the filter for this session and notify instead of dropping 100% of their voice!
                                 if accepted_mic_chunks == 0 && consecutive_vp_rejects >= 5 {
                                     voiceprint_bypassed = true;
-                                    let msg = if is_en {
-                                        "“Only my voice” rejected 5 microphone turns (different mic or calibration) and was temporarily relaxed for this call. Recalibrate in Settings → Audio."
-                                            .to_string()
-                                    } else {
-                                        "«Solo mi voz» rechazó 5 intervenciones del micrófono (micrófono distinto o calibración) y se desactivó temporalmente en esta llamada para no perder tu voz. Recalibra en Ajustes → Audio."
-                                            .to_string()
-                                    };
-                                    log::warn!("{}", msg);
-                                    set_live_warning(&worker_app, &worker_live_warning, msg);
+                                    let code = "warning:voiceprint_relaxed".to_string();
+                                    log::warn!("Voiceprint auto-relaxed after 5 consecutive rejections");
+                                    set_live_warning(&worker_app, &worker_live_warning, code);
                                     // Proceed to transcribe this chunk rather than dropping it
                                 } else {
                                     worker_filtered_count.fetch_add(1, Ordering::Relaxed);
@@ -459,17 +443,38 @@ impl RecordingManager {
                     &current_lang,
                     prompt_opt,
                 ) {
-                    Ok(Some((text, confidence))) => {
+                    Ok(Some((raw_text, confidence))) => {
+                        // Reconcile 400ms hard-split audio overlap so boundary words and talk time aren't doubled
+                        let (prev_end_ms, prev_text) = match job.source {
+                            AudioSource::Mic => (&mut prev_mic_end_ms, &mut prev_mic_text),
+                            AudioSource::System => (&mut prev_sys_end_ms, &mut prev_sys_text),
+                        };
+                        let (effective_start_ms, text) =
+                            if *prev_end_ms > 0 && start_ms < *prev_end_ms {
+                                let deduped = deduplicate_overlap_prefix(prev_text, &raw_text);
+                                (*prev_end_ms, deduped)
+                            } else {
+                                (start_ms, raw_text)
+                            };
+                        let effective_end_ms = end_ms.max(effective_start_ms + 300);
+                        if text.is_empty() {
+                            *prev_end_ms = (*prev_end_ms).max(effective_end_ms);
+                            continue;
+                        }
+
                         match worker_db.insert_transcript_segment(
                             &worker_meeting_id,
                             &speaker_id,
                             job.source.as_str(),
-                            start_ms,
-                            end_ms,
+                            effective_start_ms,
+                            effective_end_ms,
                             &text,
                             confidence,
                         ) {
                             Ok(seg) => {
+                                *prev_end_ms = (*prev_end_ms).max(effective_end_ms);
+                                *prev_text = text.clone();
+
                                 // Only feed high-confidence turns into next chunk prompt to avoid snowballing errors
                                 if confidence >= 0.62 {
                                     let tail_ref = match job.source {
@@ -492,7 +497,7 @@ impl RecordingManager {
                                 set_live_warning(
                                     &worker_app,
                                     &worker_live_warning,
-                                    format!("Error guardando transcripción: {}", e),
+                                    format!("warning:save_segment_error::{}", e),
                                 );
                             }
                         }
@@ -502,12 +507,11 @@ impl RecordingManager {
                         whisper_error_count += 1;
                         log::error!("Error en transcripcion Whisper (#{}): {}", whisper_error_count, e);
                         if whisper_error_count == 1 || whisper_error_count % 5 == 0 {
-                            let msg = if is_en {
-                                format!("Transcription error: {}", e)
-                            } else {
-                                format!("Error al transcribir: {}", e)
-                            };
-                            set_live_warning(&worker_app, &worker_live_warning, msg);
+                            set_live_warning(
+                                &worker_app,
+                                &worker_live_warning,
+                                format!("warning:whisper_error::{}", e),
+                            );
                         }
                     }
                 }
@@ -557,6 +561,10 @@ impl RecordingManager {
                 .map(|t| t.callback_count())
                 .unwrap_or(0);
             let mut sys_stall_secs: u32 = 0;
+            let mut sys_retry_after = Instant::now();
+            let mut sys_backoff_secs: u64 = 1;
+            let mut mic_retry_after = Instant::now();
+            let mut mic_backoff_secs: u64 = 1;
 
             // Detect TCC-blocked silent microphone (exact bit-zero samples after 200+ callbacks)
             let mut mic_unmuted_packets: u64 = 0;
@@ -587,14 +595,11 @@ impl RecordingManager {
                     if !*dead_warned {
                         *dead_warned = true;
                         log::error!("El hilo de transcripcion se detuvo inesperadamente.");
-                        let msg = if is_en {
-                            "The transcription worker stopped unexpectedly. Please stop and restart recording."
-                                .to_string()
-                        } else {
-                            "El proceso de transcripción se detuvo inesperadamente. Detén y reinicia la grabación."
-                                .to_string()
-                        };
-                        set_live_warning(&coord_app, &coord_live_warning, msg);
+                        set_live_warning(
+                            &coord_app,
+                            &coord_live_warning,
+                            "warning:worker_stopped".to_string(),
+                        );
                     }
                 }
             };
@@ -669,15 +674,12 @@ impl RecordingManager {
                                     && mic_unmuted_packets >= 220
                                 {
                                     mic_zero_warned = true;
-                                    let msg = if is_en {
-                                        "Your microphone is sending pure silence. Check macOS Privacy & Security → Microphone for BranFlow."
-                                            .to_string()
-                                    } else {
-                                        "Tu micrófono solo envía silencio. Revisa Ajustes del Sistema → Privacidad y seguridad → Micrófono para BranFlow."
-                                            .to_string()
-                                    };
-                                    log::warn!("{}", msg);
-                                    set_live_warning(&coord_app, &coord_live_warning, msg);
+                                    log::warn!("Microphone streaming exact zeros (possible TCC block)");
+                                    set_live_warning(
+                                        &coord_app,
+                                        &coord_live_warning,
+                                        "warning:mic_silent_tcc".to_string(),
+                                    );
                                 }
 
                                 if let Some(writer) = wav_writer.as_mut() {
@@ -730,7 +732,7 @@ impl RecordingManager {
                     last_health_check = Instant::now();
                     is_headphones = audio::is_default_output_headphones();
 
-                    // 1. Check System Audio Tap health / output device change
+                    // 1. Check System Audio Tap health, output device change, or transient absent handle (with backoff)
                     if want_system_audio {
                         let mut restart_sys = false;
                         if let Some(ref tap) = system_tap {
@@ -750,6 +752,9 @@ impl RecordingManager {
                                     sys_stall_secs = 0;
                                 }
                             }
+                        } else if Instant::now() >= sys_retry_after {
+                            log::info!("Reintentando reconectar SystemAudioTap...");
+                            restart_sys = true;
                         }
                         if restart_sys {
                             if let Some(chunk) = sys_seg.flush() {
@@ -769,16 +774,25 @@ impl RecordingManager {
                                 Ok(new_tap) => {
                                     system_tap = Some(new_tap);
                                     coord_sys_active.store(true, Ordering::Relaxed);
+                                    sys_backoff_secs = 1;
+                                    sys_retry_after = Instant::now();
                                 }
                                 Err(e) => {
-                                    log::error!("Error reiniciando SystemAudioTap: {}", e);
+                                    log::error!(
+                                        "Error reiniciando SystemAudioTap (reintento en {}s): {}",
+                                        sys_backoff_secs,
+                                        e
+                                    );
                                     coord_sys_active.store(false, Ordering::Relaxed);
+                                    sys_retry_after =
+                                        Instant::now() + Duration::from_secs(sys_backoff_secs);
+                                    sys_backoff_secs = (sys_backoff_secs * 2).min(8);
                                 }
                             }
                         }
                     }
 
-                    // 2. Check Microphone stream failure or default input device / sample-rate switch
+                    // 2. Check Microphone stream failure, default device/rate switch, or absent handle (with backoff)
                     if want_mic {
                         let cur_input_sig = audio::default_input_device_signature();
                         let default_switched = preferred_mic_name.is_none()
@@ -788,11 +802,13 @@ impl RecordingManager {
                             .as_ref()
                             .map(|m| m.has_failed())
                             .unwrap_or(false);
+                        let missing_due = mic_capture.is_none() && Instant::now() >= mic_retry_after;
 
-                        if failed || default_switched {
+                        if failed || default_switched || missing_due {
                             log::info!(
-                                "Reconectando MicCapture (failed={}, sig '{}' -> '{}')",
+                                "Reconectando MicCapture (failed={}, missing_due={}, sig '{}' -> '{}')",
                                 failed,
+                                missing_due,
                                 last_input_sig,
                                 cur_input_sig
                             );
@@ -819,10 +835,19 @@ impl RecordingManager {
                                         Some(new_mic.device_name().to_string());
                                     mic_capture = Some(new_mic);
                                     coord_mic_active.store(true, Ordering::Relaxed);
+                                    mic_backoff_secs = 1;
+                                    mic_retry_after = Instant::now();
                                 }
                                 Err(e) => {
-                                    log::error!("Error reiniciando MicCapture: {}", e);
+                                    log::error!(
+                                        "Error reiniciando MicCapture (reintento en {}s): {}",
+                                        mic_backoff_secs,
+                                        e
+                                    );
                                     coord_mic_active.store(false, Ordering::Relaxed);
+                                    mic_retry_after =
+                                        Instant::now() + Duration::from_secs(mic_backoff_secs);
+                                    mic_backoff_secs = (mic_backoff_secs * 2).min(8);
                                 }
                             }
                         }
